@@ -124,14 +124,19 @@ class LitShaderProgram {
                 float ndotl = max(dot(N, L), 0.0);
                 vec3 diffuse = uSunColor * ndotl;
 
-                // Clearcoat / metallic Blinn-Phong + Fresnel rim sheen
-                float spec = pow(max(dot(N, H), 0.0), uShininess) * uSpecularStrength;
-                float fresnel = pow(1.0 - max(dot(N, V), 0.0), 3.0) * uSpecularStrength * 0.42;
-                vec3 specular = (uSunColor * spec) + (uSkyAmbient * fresnel * 1.4);
+                // Dual-lobe Clearcoat / metallic Blinn-Phong + Fresnel reflection vector sky sheen
+                float specPrimary = pow(max(dot(N, H), 0.0), uShininess) * uSpecularStrength;
+                float specBroad = pow(max(dot(N, H), 0.0), max(8.0, uShininess * 0.25)) * uSpecularStrength * 0.28;
+                vec3 R = reflect(-V, N);
+                float envHemi = clamp(R.y * 0.5 + 0.5, 0.0, 1.0);
+                float horizonBand = pow(1.0 - abs(R.y), 4.0) * 0.45;
+                vec3 envReflect = mix(uGroundAmbient * 0.8, uSkyAmbient * 1.85, envHemi) + uSunColor * horizonBand;
+                float fresnel = pow(1.0 - max(dot(N, V), 0.0), 2.8) * uSpecularStrength * 0.52;
+                vec3 specular = (uSunColor * (specPrimary + specBroad)) + (envReflect * fresnel);
 
                 // Nighttime window emission uses texture luminance mask (alpha channel or bright pixels)
                 float winMask = step(0.58, max(texSample.r, max(texSample.g, texSample.b))) * uNightWindowGlow;
-                vec3 windowLight = texSample.rgb * winMask * 1.45;
+                vec3 windowLight = texSample.rgb * winMask * 1.48;
 
                 vec3 color = albedo * (ambient + diffuse) + specular + uEmissive + windowLight;
 

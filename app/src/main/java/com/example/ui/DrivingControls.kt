@@ -225,11 +225,20 @@ fun VirtualSteeringWheel(
  */
 @Composable
 fun VirtualThumbStick(
-    sizeDp: Dp = 136.dp,
+    sizeDp: Dp = 142.dp,
     onStickChanged: (stickX: Float, stickY: Float, spinRate: Float) -> Unit
 ) {
     var normX by remember { mutableFloatStateOf(0f) }
     var normY by remember { mutableFloatStateOf(0f) }
+
+    fun shapeAxis(raw: Float): Float {
+        val a = kotlin.math.abs(raw)
+        val deadzone = 0.07f
+        if (a <= deadzone) return 0f
+        val t = ((a - deadzone) / (1f - deadzone)).coerceIn(0f, 1f)
+        val curved = t * 0.58f + t * t * 0.42f
+        return if (raw >= 0f) curved else -curved
+    }
 
     Box(
         modifier = Modifier
@@ -243,6 +252,7 @@ fun VirtualThumbStick(
                     var prevAngle = Float.NaN
                     var prevTimeNanos = 0L
                     var smoothedSpin = 0f
+                    var accumCircleRad = 0f
                     while (true) {
                         val event = awaitPointerEvent()
                         val pointer = event.changes.firstOrNull { it.pressed }
@@ -256,27 +266,49 @@ fun VirtualThumbStick(
                             val clampedDist = dist.coerceAtMost(maxR)
                             val angle = atan2(dy, dx)
 
-                            val nx = if (dist > 0.001f) (cos(angle) * clampedDist) / maxR else 0f
+                            val rawX = if (dist > 0.001f) (cos(angle) * clampedDist) / maxR else 0f
                             // Up on screen (-dy) is +1f (Stick Forward -> Front Flip!)
-                            val ny = if (dist > 0.001f) (-sin(angle) * clampedDist) / maxR else 0f
-                            normX = nx.coerceIn(-1f, 1f)
-                            normY = ny.coerceIn(-1f, 1f)
+                            val rawY = if (dist > 0.001f) (-sin(angle) * clampedDist) / maxR else 0f
+                            normX = rawX.coerceIn(-1f, 1f)
+                            normY = rawY.coerceIn(-1f, 1f)
+
+                            val shapedX = shapeAxis(normX)
+                            val shapedY = shapeAxis(normY)
 
                             val now = System.nanoTime()
-                            if (!prevAngle.isNaN() && dist > maxR * 0.35f && prevTimeNanos > 0L) {
+                            if (!prevAngle.isNaN() && dist > maxR * 0.52f && prevTimeNanos > 0L) {
                                 val dtSec = ((now - prevTimeNanos) / 1_000_000_000.0).toFloat().coerceIn(0.004f, 0.1f)
                                 var dAng = angle - prevAngle
                                 while (dAng > PI) dAng -= (2.0 * PI).toFloat()
                                 while (dAng < -PI) dAng += (2.0 * PI).toFloat()
-                                val rawSpin = (dAng / dtSec).coerceIn(-12f, 12f)
-                                smoothedSpin = smoothedSpin * 0.65f + rawSpin * 0.35f
+
+                                if (kotlin.math.abs(dAng) in 0.01f..0.55f) {
+                                    // Same swirl direction builds up circular spin; reversing resets it
+                                    if (accumCircleRad * dAng < 0f) {
+                                        accumCircleRad *= 0.35f
+                                    }
+                                    accumCircleRad = (accumCircleRad + dAng).coerceIn(-6.28f, 6.28f)
+                                    val rawSpin = (dAng / dtSec).coerceIn(-3.2f, 3.2f)
+                                    smoothedSpin = smoothedSpin * 0.78f + rawSpin * 0.22f
+                                } else {
+                                    accumCircleRad *= 0.85f
+                                    smoothedSpin *= 0.75f
+                                }
                             } else {
-                                smoothedSpin *= 0.8f
+                                accumCircleRad *= 0.75f
+                                smoothedSpin *= 0.70f
                             }
                             prevAngle = angle
                             prevTimeNanos = now
 
-                            onStickChanged(normX, normY, if (kotlin.math.abs(smoothedSpin) > 1.2f) smoothedSpin else 0f)
+                            // Only emit circular spin when intentionally swirling around the ring (> ~95 deg)
+                            val activeSpin = if (kotlin.math.abs(accumCircleRad) > 1.65f && kotlin.math.abs(smoothedSpin) > 0.45f) {
+                                smoothedSpin.coerceIn(-2.0f, 2.0f)
+                            } else {
+                                0f
+                            }
+
+                            onStickChanged(shapedX, shapedY, activeSpin)
                             pointer.consume()
                         } else {
                             if (normX != 0f || normY != 0f || !prevAngle.isNaN()) {
@@ -285,6 +317,7 @@ fun VirtualThumbStick(
                                 prevAngle = Float.NaN
                                 prevTimeNanos = 0L
                                 smoothedSpin = 0f
+                                accumCircleRad = 0f
                                 onStickChanged(0f, 0f, 0f)
                             }
                         }
@@ -579,6 +612,13 @@ fun MinimapRadar(
                                 topLeft = Offset(cx + (pool.left - playerX) * scale, cy + (pool.top - playerY) * scale),
                                 size = Size((pool.right - pool.left) * scale, (pool.bottom - pool.top) * scale)
                             )
+                        }
+                        for (r in block.stuntRamps) {
+                            val rx = cx + (r.centerX - playerX) * scale
+                            val ry = cy + (r.centerY - playerY) * scale
+                            if ((rx - cx) * (rx - cx) + (ry - cy) * (ry - cy) < (cx - 5f) * (cx - 5f)) {
+                                drawCircle(DriftEmerald, radius = 2.8f, center = Offset(rx, ry))
+                            }
                         }
                     }
                 }

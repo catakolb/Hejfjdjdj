@@ -153,6 +153,7 @@ fun WorldMapOverlay(
             ) {
                 val districts = listOf(
                     DistrictType.DOWNTOWN to R.string.district_downtown,
+                    DistrictType.HIGHWAY to R.string.district_highway,
                     DistrictType.MIDTOWN to R.string.district_midtown,
                     DistrictType.PARK_WATERFRONT to R.string.district_park,
                     DistrictType.INDUSTRIAL to R.string.district_industrial
@@ -216,10 +217,10 @@ fun WorldMapOverlay(
                     fun toMx(wx: Float) = (wx - mapCenterX) * pxPerMeter + halfW
                     fun toMy(wy: Float) = (wy - mapCenterY) * pxPerMeter + halfH
 
-                    val minBx = world.blockCoord(mapCenterX - halfW / pxPerMeter - 120f)
-                    val maxBx = world.blockCoord(mapCenterX + halfW / pxPerMeter + 120f)
-                    val minBy = world.blockCoord(mapCenterY - halfH / pxPerMeter - 120f)
-                    val maxBy = world.blockCoord(mapCenterY + halfH / pxPerMeter + 120f)
+                    val minBx = world.blockCoord(mapCenterX - halfW / pxPerMeter - 140f)
+                    val maxBx = world.blockCoord(mapCenterX + halfW / pxPerMeter + 140f)
+                    val minBy = world.blockCoord(mapCenterY - halfH / pxPerMeter - 140f)
+                    val maxBy = world.blockCoord(mapCenterY + halfH / pxPerMeter + 140f)
 
                     for (by in minBy..maxBy) {
                         for (bx in minBx..maxBx) {
@@ -229,6 +230,7 @@ fun WorldMapOverlay(
                             val bSz = (CityWorld.BLOCK_SIZE - CityWorld.ROAD_WIDTH) * pxPerMeter
                             val color = when {
                                 block.isPark -> Color(0xFF14532D)
+                                block.district == DistrictType.HIGHWAY -> Color(0xFF1E3A5F)
                                 block.isDriftPlaza -> Color(0xFF334155)
                                 block.district == DistrictType.DOWNTOWN -> Color(0xFF1E293B)
                                 block.district == DistrictType.MIDTOWN -> Color(0xFF2B2624)
@@ -241,6 +243,14 @@ fun WorldMapOverlay(
                                     color = Color(0xFF0284C7),
                                     topLeft = Offset(toMx(pool.left), toMy(pool.top)),
                                     size = Size((pool.right - pool.left) * pxPerMeter, (pool.bottom - pool.top) * pxPerMeter)
+                                )
+                            }
+
+                            for (r in block.stuntRamps) {
+                                drawCircle(
+                                    color = DriftEmerald,
+                                    radius = 4f,
+                                    center = Offset(toMx(r.centerX), toMy(r.centerY))
                                 )
                             }
                         }

@@ -117,6 +117,7 @@ fun DrivingHudOverlay(
 
     val districtLabel = when (uiState.hud.district) {
         DistrictType.DOWNTOWN -> stringResource(R.string.district_downtown)
+        DistrictType.HIGHWAY -> stringResource(R.string.district_highway)
         DistrictType.MIDTOWN -> stringResource(R.string.district_midtown)
         DistrictType.PARK_WATERFRONT -> stringResource(R.string.district_park)
         DistrictType.INDUSTRIAL -> stringResource(R.string.district_industrial)

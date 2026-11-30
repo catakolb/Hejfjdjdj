@@ -528,6 +528,7 @@ object CityRenderer {
         val sidewalkColor = lerp(
             when (block.district) {
                 DistrictType.DOWNTOWN -> Color(0xFF475569)
+                DistrictType.HIGHWAY -> Color(0xFF3B4C63)
                 DistrictType.MIDTOWN -> Color(0xFF57534E)
                 DistrictType.PARK_WATERFRONT -> Color(0xFF52606D)
                 DistrictType.INDUSTRIAL -> Color(0xFF3F464E)

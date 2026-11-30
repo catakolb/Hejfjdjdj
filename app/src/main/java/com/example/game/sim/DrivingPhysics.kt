@@ -4,6 +4,7 @@ import com.example.data.CarSpec
 import com.example.game.world.CityWorld
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
@@ -50,12 +51,12 @@ enum class ParticleKind {
 }
 
 /**
- * Realistic 2D rigid-body + 3D altitude flight + tire-slip + 6-speed gearbox driving physics engine.
+ * Realistic 2D rigid-body + 3D altitude flight + stunt ramp launch + tire-slip + 6-speed gearbox driving physics engine.
  */
 class DrivingPhysics {
     var x: Float = 0f
     var y: Float = CityWorld.LANE_INNER_OFFSET
-    var altitudeMeters: Float = 0f        // height above ground (for SpaceX Roadster flight!)
+    var altitudeMeters: Float = 0f        // height above ground (for SpaceX Roadster flight & stunt ramps!)
     var verticalVelMs: Float = 0f
     var heading: Float = 0f               // radians, 0 = East (+X)
     var vx: Float = 0f
@@ -100,7 +101,7 @@ class DrivingPhysics {
 
     // Visual effects pools (bounded circular-ish lists)
     val skidMarks = ArrayDeque<SkidMark>(260)
-    val particles = ArrayList<Particle>(140)
+    val particles = ArrayList<Particle>(160)
 
     private var prevRearLeftX = Float.NaN
     private var prevRearLeftY = Float.NaN
@@ -156,40 +157,41 @@ class DrivingPhysics {
         var vFwd = vx * cosH + vy * sinH
         var vLat = -vx * sinH + vy * cosH
 
-        val inPark = altitudeMeters < 0.3f && world.isInParkGrass(x, y)
-        val rainGripMult = if (isRainy && altitudeMeters < 0.3f) 0.78f else 1.0f
-        val surfaceGripMult = (if (inPark) 0.68f else 1.0f) * rainGripMult
+        val inPark = altitudeMeters < 0.35f && world.isInParkGrass(x, y)
+        val rainGripMult = if (isRainy && altitudeMeters < 0.35f) 0.80f else 1.0f
+        val surfaceGripMult = (if (inPark) 0.72f else 1.0f) * rainGripMult
 
         // SpaceX COPV Cold-Gas Flight Thrusters & Auto-Recharging Cylinders
         if (car.hasFlightThrusters) {
             val wantsFly = inputs.flyThruster && !thrusterCooldownLocked && thrusterGas > 0.01f
             isFlightThrusterActive = wantsFly
             if (wantsFly) {
-                thrusterGas = max(0f, thrusterGas - dt * 0.21f)
+                // Generous COPV tank duration (~7.8 seconds continuous burn)
+                thrusterGas = max(0f, thrusterGas - dt * 0.128f)
                 isThrusterRecharging = false
                 if (thrusterGas <= 0.01f) {
                     thrusterCooldownLocked = true
                 }
-                // Upward cold-gas rocket lift up to 28m ceiling with smooth hover cap
-                val maxCeiling = 28f
-                val targetClimbAccel = if (altitudeMeters < maxCeiling) 21.5f else 9.81f
-                verticalVelMs = (verticalVelMs + (targetClimbAccel - 9.81f) * dt).coerceAtMost(14.5f)
+                // Upward cold-gas rocket lift up to 46m ceiling with smooth hover cap
+                val maxCeiling = 46f
+                val targetClimbAccel = if (altitudeMeters < maxCeiling) 21.0f else 9.81f
+                verticalVelMs = (verticalVelMs + (targetClimbAccel - 9.81f) * dt).coerceIn(-8.0f, 13.5f)
                 if (altitudeMeters >= maxCeiling && verticalVelMs > 0f) {
-                    verticalVelMs *= 0.7f
+                    verticalVelMs *= 0.72f
                 }
                 // Rear SpaceX cold-gas nozzle forward acceleration surge!
-                val jetPush = if (inputs.brake > 0.2f) 0f else 24f
+                val jetPush = if (inputs.brake > 0.2f) 0f else 23.5f
                 vFwd += jetPush * dt
             } else {
-                // High-voltage compressor automatically refills the COPV gas cylinders
-                val rechargeRate = if (altitudeMeters < 0.25f) 0.23f else 0.11f
+                // High-voltage electric compressor automatically refills the COPV gas cylinders
+                val rechargeRate = if (altitudeMeters < 0.30f) 0.30f else 0.16f
                 if (thrusterGas < 1f) {
                     thrusterGas = min(1f, thrusterGas + dt * rechargeRate)
                     isThrusterRecharging = true
                 } else {
                     isThrusterRecharging = false
                 }
-                if (thrusterCooldownLocked && thrusterGas >= 0.18f) {
+                if (thrusterCooldownLocked && thrusterGas >= 0.14f) {
                     thrusterCooldownLocked = false
                 }
             }
@@ -203,34 +205,33 @@ class DrivingPhysics {
         // Nitro boost logic
         isNitroActive = inputs.nitro && nitroCharge > 0.04f && (inputs.throttle > 0.1f || vFwd > 5f)
         if (isNitroActive) {
-            nitroCharge = max(0f, nitroCharge - dt * 0.34f)
+            nitroCharge = max(0f, nitroCharge - dt * 0.32f)
         } else {
-            val driftBonus = if (isDrifting) 0.18f else 0.075f
+            val driftBonus = if (isDrifting) 0.20f else 0.085f
             nitroCharge = min(1f, nitroCharge + dt * driftBonus)
         }
 
         // Max speed in m/s
-        val thrusterTopMult = if (isFlightThrusterActive) 1.12f else 1.0f
+        val thrusterTopMult = if (isFlightThrusterActive) 1.14f else 1.0f
         val nitroTopMult = if (isNitroActive) 1.16f else 1.0f
         val offroadMult = if (inPark) car.offroadRetention else 1.0f
         val maxFwdMs = (car.maxSpeedKmh / 3.6f) * nitroTopMult * thrusterTopMult * offroadMult
-        val maxRevMs = 22f // ~79 km/h max reverse
+        val maxRevMs = 24f // ~86 km/h max reverse
 
         // Smooth visual front wheel turn angle
         val targetWheelAngle = inputs.steer * 0.56f
-        steerVisualAngle += (targetWheelAngle - steerVisualAngle) * min(1f, dt * 14f)
+        steerVisualAngle += (targetWheelAngle - steerVisualAngle) * min(1f, dt * 15f)
 
         // Longitudinal acceleration / braking / reversing
         isBraking = false
         isReversing = false
 
         val throttleForce = inputs.throttle * car.acceleration * (if (isNitroActive) 1.55f else 1.0f)
-        // High-speed torque taper for realistic acceleration feel
         val speedRatio = (abs(vFwd) / maxFwdMs).coerceIn(0f, 1.2f)
-        val torqueCurve = (1.15f - speedRatio * 0.72f).coerceIn(0.18f, 1.15f)
+        val torqueCurve = (1.18f - speedRatio * 0.70f).coerceIn(0.22f, 1.18f)
 
-        val isAirborne = altitudeMeters > 0.35f
-        val groundDriveMult = if (isAirborne) 0.25f else 1.0f
+        val isAirborne = altitudeMeters > 0.42f
+        val groundDriveMult = if (isAirborne) 0.42f else 1.0f
 
         if (inputs.throttle > 0.02f) {
             if (vFwd < -1.5f) {
@@ -241,18 +242,24 @@ class DrivingPhysics {
             }
         }
 
+        // In flight, tilting the stick forward/backward gently vectors horizontal speed too
+        if (isAirborne && car.hasFlightThrusters && abs(inputs.stickY) > 0.12f) {
+            vFwd += inputs.stickY * 9.5f * dt
+        }
+
         if (inputs.brake > 0.02f) {
             if (vFwd > 1.2f) {
-                vFwd = max(0f, vFwd - inputs.brake * car.brakeDecel * surfaceGripMult * dt)
+                val airBrakeMult = if (isAirborne && car.hasFlightThrusters) 0.65f else surfaceGripMult
+                vFwd = max(0f, vFwd - inputs.brake * car.brakeDecel * airBrakeMult * dt)
                 isBraking = true
-            } else {
-                // Engage reverse
-                vFwd = max(-maxRevMs, vFwd - inputs.brake * car.acceleration * 0.52f * dt)
+            } else if (!isAirborne) {
+                // Engage reverse on ground
+                vFwd = max(-maxRevMs, vFwd - inputs.brake * car.acceleration * 0.55f * dt)
                 isReversing = true
             }
         }
 
-        if (inputs.handbrake) {
+        if (inputs.handbrake && !isAirborne) {
             isBraking = true
             val hbDrag = 10.5f * surfaceGripMult * dt
             if (vFwd > 0f) vFwd = max(0f, vFwd - hbDrag)
@@ -260,8 +267,8 @@ class DrivingPhysics {
         }
 
         // Aerodynamic drag + rolling resistance
-        val rollingDrag = if (inPark) 3.8f else 0.9f
-        val aeroDrag = 0.0022f * vFwd * abs(vFwd)
+        val rollingDrag = if (isAirborne) 0.45f else if (inPark) 3.4f else 0.85f
+        val aeroDrag = 0.0020f * vFwd * abs(vFwd)
         if (abs(vFwd) > 0.05f) {
             val dragDelta = (rollingDrag + abs(aeroDrag)) * dt
             vFwd = if (vFwd > 0f) max(0f, vFwd - dragDelta) else min(0f, vFwd + dragDelta)
@@ -271,24 +278,29 @@ class DrivingPhysics {
 
         // Clamp top speed smoothly
         if (vFwd > maxFwdMs) {
-            vFwd += (maxFwdMs - vFwd) * min(1f, dt * 4f)
+            vFwd += (maxFwdMs - vFwd) * min(1f, dt * 4.5f)
         }
 
-        // Steering & angular velocity (ground tires OR SpaceX cold-gas attitude thrusters + circular stick spin mid-air!)
+        // Steering & angular velocity:
+        // - Smooth speed-sensitive ground steering so high-speed driving (400+ km/h) is super stable
+        // - Gentle, controlled mid-air yaw turning + intentional circular stick swirl
         val absSpeed = abs(vFwd)
-        val steerEffectiveness = when {
-            isAirborne && car.hasFlightThrusters -> 0.90f
-            absSpeed < 0.3f -> 0f
-            absSpeed < 8f -> absSpeed / 8f
-            else -> (1f / (1f + (absSpeed - 8f) * 0.0115f)).coerceAtLeast(0.42f)
+        val targetAngVel = if (isAirborne) {
+            val airSteerTurn = inputs.steer * 1.15f
+            val airCircleSpin = (inputs.stickSpin * 0.85f).coerceIn(-2.0f, 2.0f)
+            airSteerTurn + airCircleSpin
+        } else {
+            val steerEffectiveness = when {
+                absSpeed < 0.3f -> 0f
+                absSpeed < 7.5f -> absSpeed / 7.5f
+                else -> (1f / (1f + (absSpeed - 7.5f) * 0.0145f)).coerceAtLeast(0.34f)
+            }
+            val reverseDir = if (vFwd >= -0.2f) 1f else -1f
+            val driftTurnBoost = if (inputs.handbrake && absSpeed > 8f) 1.32f else 1.0f
+            inputs.steer * car.turnRate * steerEffectiveness * driftTurnBoost * reverseDir
         }
-        val reverseDir = if (vFwd >= -0.2f || isAirborne) 1f else -1f
-        val driftTurnBoost = if (inputs.handbrake && absSpeed > 8f && !isAirborne) 1.38f else 1.0f
-        val airCircleSpin = if (isAirborne && car.hasFlightThrusters) {
-            (inputs.stickSpin * 1.15f).coerceIn(-8.5f, 8.5f)
-        } else 0f
-        val targetAngVel = inputs.steer * car.turnRate * steerEffectiveness * driftTurnBoost * reverseDir + airCircleSpin
-        angularVel += (targetAngVel - angularVel) * min(1f, dt * 11f)
+        val angSmooth = if (isAirborne) 6.5f else 10.5f
+        angularVel += (targetAngVel - angularVel) * min(1f, dt * angSmooth)
         heading = normalizeAngle(heading + angularVel * dt)
 
         // Recompute local components after rotation (creates natural drift slip!)
@@ -299,13 +311,13 @@ class DrivingPhysics {
         vFwd = preWorldVx * newCos + preWorldVy * newSin
         vLat = -preWorldVx * newSin + preWorldVy * newCos
 
-        // Apply lateral tire grip (much lighter aerodynamic damping when airborne!)
+        // Apply lateral tire grip (smooth aerodynamic glide when airborne)
         val lateralGrip = if (isAirborne) {
-            1.65f
+            2.35f
         } else {
             (if (inputs.handbrake) car.driftGrip else car.gripLateral) * surfaceGripMult
         }
-        val highSpeedSlide = if (abs(vLat) > 6.5f) 0.72f else 1.0f
+        val highSpeedSlide = if (!isAirborne && abs(vLat) > 6.8f) 0.74f else 1.0f
         val damping = (lateralGrip * highSpeedSlide * dt).coerceIn(0f, 0.96f)
         vLat *= (1f - damping)
         if (abs(vLat) < 0.04f) vLat = 0f
@@ -321,7 +333,7 @@ class DrivingPhysics {
         y += vy * dt
 
         // Resolve 3D building collisions & rooftop floor height
-        val carRadius = car.widthMeters * 0.58f
+        val carRadius = car.widthMeters * 0.56f
         val hit = world.resolveBuildingCollision(x, y, carRadius, altitudeMeters)
         if (hit.hit) {
             x = hit.resolvedX
@@ -329,10 +341,10 @@ class DrivingPhysics {
             val vn = vx * hit.normalX + vy * hit.normalY
             if (vn < 0f) {
                 val impactSpeed = -vn
-                vx -= (1.35f * vn) * hit.normalX
-                vy -= (1.35f * vn) * hit.normalY
-                vx *= 0.82f
-                vy *= 0.82f
+                vx -= (1.32f * vn) * hit.normalX
+                vy -= (1.32f * vn) * hit.normalY
+                vx *= 0.84f
+                vy *= 0.84f
                 if (impactSpeed > 4.5f) {
                     impactIntensity = (impactSpeed / 30f).coerceIn(0.2f, 1f)
                     spawnCollisionSparks(x - hit.normalX * carRadius, y - hit.normalY * carRadius, hit.normalX, hit.normalY, impactSpeed)
@@ -345,20 +357,35 @@ class DrivingPhysics {
             }
         }
 
-        // Integrate 3D altitude with gravity & solid landing on asphalt or building roofs
-        val floorH = hit.floorHeight
+        // Check 3D Stunt Launch Ramps!
+        val ramp = world.sampleRampAt(x, y)
+        var floorH = hit.floorHeight
+        if (ramp.onRamp && ramp.rampHeight > floorH && altitudeMeters <= ramp.rampHeight + 0.9f) {
+            floorH = ramp.rampHeight
+            val rampFwdSpeed = vx * ramp.dirX + vy * ramp.dirY
+            if (rampFwdSpeed > 3.5f) {
+                val launchVy = (rampFwdSpeed * ramp.slopeRatio * 1.15f).coerceAtMost(22f)
+                if (launchVy > verticalVelMs) {
+                    verticalVelMs = launchVy
+                }
+            }
+        }
+
+        // Integrate 3D altitude with gravity & solid landing on asphalt, stunt ramps, or building roofs
         if (altitudeMeters > floorH || verticalVelMs > 0f || isFlightThrusterActive) {
             if (!isFlightThrusterActive) {
-                verticalVelMs -= 9.81f * dt
+                // Slightly cushioned gravity for Tesla Roadster SpaceX aerodynamic body
+                val grav = if (car.hasFlightThrusters) 8.4f else 9.81f
+                verticalVelMs -= grav * dt
             }
             altitudeMeters += verticalVelMs * dt
             if (altitudeMeters <= floorH) {
-                if (verticalVelMs < -6.0f) {
-                    impactIntensity = max(impactIntensity, ((-verticalVelMs - 5f) / 16f).coerceIn(0.18f, 0.75f))
+                if (verticalVelMs < -6.5f) {
+                    impactIntensity = max(impactIntensity, ((-verticalVelMs - 5.5f) / 18f).coerceIn(0.16f, 0.72f))
                     spawnCollisionSparks(x, y, 0f, 1f, -verticalVelMs)
                 }
                 altitudeMeters = floorH
-                verticalVelMs = 0f
+                if (verticalVelMs < 0f) verticalVelMs = 0f
             }
         } else {
             altitudeMeters = floorH
@@ -375,56 +402,70 @@ class DrivingPhysics {
         speedMs = sqrt(vx * vx + vy * vy)
         speedKmh = speedMs * 3.6f
 
-        // 3D wheel rolling spin & realistic suspension pitch/roll weight transfer + SpaceX 3D aerial stunts!
+        // 3D wheel rolling spin
         if (altitudeMeters <= floorH + 0.15f) {
             wheelSpinRad = (wheelSpinRad + (forwardSpeedMs / 0.38f) * dt) % (2.0 * PI).toFloat()
         } else {
-            wheelSpinRad = (wheelSpinRad + (forwardSpeedMs / 0.90f) * dt) % (2.0 * PI).toFloat()
+            wheelSpinRad = (wheelSpinRad + (forwardSpeedMs / 0.85f) * dt) % (2.0 * PI).toFloat()
         }
 
-        val airborneStunt = altitudeMeters > floorH + 0.45f && car.hasFlightThrusters
+        // Smooth, controlled 3D Mid-Air Stunt Physics (Barrel Rolls & Front/Back Flips)
+        // + shortest-angle auto-stabilization (NO whip-back / snap bug!)
+        val airborneStunt = altitudeMeters > floorH + 0.45f
         if (airborneStunt) {
-            // Stick Left/Right -> 360° Barrel Roll (бочка влево/вправо)!
-            if (abs(inputs.steer) > 0.18f) {
-                val targetRollRate = inputs.steer * 6.8f
-                airRollVel += (targetRollRate - airRollVel) * min(1f, dt * 10f)
+            // Stick Left/Right -> Smooth 360° Barrel Roll (бочка влево/вправо)!
+            if (abs(inputs.steer) > 0.10f) {
+                // ~2.55 rad/s max (~0.4 revolutions/sec) so barrel rolls are smooth, controllable & majestic
+                val targetRollRate = inputs.steer * 2.55f
+                airRollVel += (targetRollRate - airRollVel) * min(1f, dt * 5.2f)
                 bodyRollRad = normalizeAngle(bodyRollRad + airRollVel * dt)
             } else {
-                airRollVel *= (1f - min(1f, dt * 7f))
-                bodyRollRad = normalizeAngle(bodyRollRad)
-                bodyRollRad += (0f - bodyRollRad) * min(1f, dt * 5.5f)
+                airRollVel *= (1f - min(1f, dt * 6.0f))
+                bodyRollRad = normalizeAngle(bodyRollRad + airRollVel * dt)
+                if (abs(airRollVel) < 0.75f) {
+                    val deltaRoll = shortestAngleDelta(bodyRollRad, 0f)
+                    bodyRollRad = normalizeAngle(bodyRollRad + deltaRoll * min(1f, dt * 3.8f))
+                }
             }
 
-            // Stick Forward/Back -> 360° Front Flip / Backflip (сальто вперёд/назад)!
-            if (abs(inputs.stickY) > 0.18f) {
-                val targetPitchRate = -inputs.stickY * 6.4f
-                airPitchVel += (targetPitchRate - airPitchVel) * min(1f, dt * 10f)
+            // Stick Forward/Back -> Smooth 360° Front Flip / Backflip (сальто вперёд/назад)!
+            if (abs(inputs.stickY) > 0.10f) {
+                // ~2.35 rad/s max so front/back flips are smooth and easy to time
+                val targetPitchRate = -inputs.stickY * 2.35f
+                airPitchVel += (targetPitchRate - airPitchVel) * min(1f, dt * 5.2f)
                 bodyPitchRad = normalizeAngle(bodyPitchRad + airPitchVel * dt)
             } else {
-                airPitchVel *= (1f - min(1f, dt * 7f))
-                bodyPitchRad = normalizeAngle(bodyPitchRad)
-                val targetClimbTilt = (verticalVelMs * 0.022f).coerceIn(-0.22f, 0.24f)
-                bodyPitchRad += (targetClimbTilt - bodyPitchRad) * min(1f, dt * 5.5f)
+                airPitchVel *= (1f - min(1f, dt * 6.0f))
+                bodyPitchRad = normalizeAngle(bodyPitchRad + airPitchVel * dt)
+                if (abs(airPitchVel) < 0.75f) {
+                    val targetClimbTilt = (verticalVelMs * 0.018f).coerceIn(-0.18f, 0.20f)
+                    val deltaPitch = shortestAngleDelta(bodyPitchRad, targetClimbTilt)
+                    bodyPitchRad = normalizeAngle(bodyPitchRad + deltaPitch * min(1f, dt * 3.8f))
+                }
             }
         } else {
             airPitchVel = 0f
             airRollVel = 0f
-            bodyPitchRad = normalizeAngle(bodyPitchRad)
-            bodyRollRad = normalizeAngle(bodyRollRad)
-            val targetPitch = when {
-                isBraking && forwardSpeedMs > 2f -> -0.048f
-                isNitroActive -> 0.042f
-                inputs.throttle > 0.2f && forwardSpeedMs > 0f -> 0.024f * inputs.throttle
+            val rampPitch = if (ramp.onRamp) {
+                val align = newCos * ramp.dirX + newSin * ramp.dirY
+                atan2(ramp.slopeRatio * align, 1f).coerceIn(-0.32f, 0.35f)
+            } else 0f
+
+            val targetPitch = rampPitch + when {
+                isBraking && forwardSpeedMs > 2f -> -0.045f
+                isNitroActive || isFlightThrusterActive -> 0.042f
+                inputs.throttle > 0.2f && forwardSpeedMs > 0f -> 0.022f * inputs.throttle
                 else -> 0f
             }
-            val targetRoll = (-angularVel * (speedMs / 35f).coerceIn(0f, 1.3f) * 0.036f - (lateralSpeedMs * 0.0045f))
-                .coerceIn(-0.11f, 0.11f)
-            bodyPitchRad += (targetPitch - bodyPitchRad) * min(1f, dt * 9.5f)
-            bodyRollRad += (targetRoll - bodyRollRad) * min(1f, dt * 9.5f)
+            val targetRoll = (-angularVel * (speedMs / 36f).coerceIn(0f, 1.25f) * 0.034f - (lateralSpeedMs * 0.0042f))
+                .coerceIn(-0.10f, 0.10f)
+
+            bodyPitchRad = normalizeAngle(bodyPitchRad + shortestAngleDelta(bodyPitchRad, targetPitch) * min(1f, dt * 9.0f))
+            bodyRollRad = normalizeAngle(bodyRollRad + shortestAngleDelta(bodyRollRad, targetRoll) * min(1f, dt * 9.0f))
         }
 
         updateGearboxAndRpm(car, inputs.throttle, dt)
-        updateDriftAndEffects(dt, car, newCos, newSin, inPark, inputs.handbrake, altitudeMeters > floorH + 0.2f)
+        updateDriftAndEffects(dt, car, newCos, newSin, inPark, inputs.handbrake, altitudeMeters > floorH + 0.25f)
     }
 
     fun applyTrafficBump(nx: Float, ny: Float, relSpeed: Float) {
@@ -469,7 +510,7 @@ class DrivingPhysics {
                     3 -> maxKmh * 0.57f
                     4 -> maxKmh * 0.74f
                     5 -> maxKmh * 0.90f
-                    else -> maxKmh * 1.12f
+                    else -> maxKmh * 1.14f
                 }
                 val frac = ((kmh - bandMin) / (bandMax - bandMin)).coerceIn(0f, 1f)
                 1400f + frac * 6800f + throttle * 550f
@@ -501,9 +542,9 @@ class DrivingPhysics {
         if (activeSlide) {
             isDrifting = true
             driftEndGraceSec = 0.75f
-            val pointsDelta = (absLat * speedMs * 0.42f) * dt
+            val pointsDelta = (absLat * speedMs * 0.44f) * dt
             currentDriftPoints += pointsDelta
-            driftMultiplier = (1f + currentDriftPoints / 450f).coerceAtMost(5.0f)
+            driftMultiplier = (1f + currentDriftPoints / 420f).coerceAtMost(5.0f)
         } else if (isDrifting) {
             driftEndGraceSec -= dt
             if (driftEndGraceSec <= 0f) {
@@ -545,30 +586,31 @@ class DrivingPhysics {
         val skidIter = skidMarks.iterator()
         while (skidIter.hasNext()) {
             val s = skidIter.next()
-            s.alpha -= dt * 0.032f
+            s.alpha -= dt * 0.030f
             if (s.alpha <= 0.01f) skidIter.remove()
         }
 
         // Emit tire smoke, nitro flame, & SpaceX cold-gas vapor plumes
         particleAccum += dt
-        if (particleAccum >= 0.025f) {
+        if (particleAccum >= 0.022f) {
             particleAccum = 0f
-            if (slipRatio > 0.30f) {
-                spawnParticle(rlx, rly, altitudeMeters + 0.25f, -vx * 0.12f, -vy * 0.12f, 0.8f, 0.55f + slipRatio * 0.5f, 0.55f, ParticleKind.TIRE_SMOKE)
-                spawnParticle(rrx, rry, altitudeMeters + 0.25f, -vx * 0.12f, -vy * 0.12f, 0.8f, 0.55f + slipRatio * 0.5f, 0.55f, ParticleKind.TIRE_SMOKE)
+            if (slipRatio > 0.28f) {
+                spawnParticle(rlx, rly, altitudeMeters + 0.25f, -vx * 0.12f, -vy * 0.12f, 0.8f, 0.58f + slipRatio * 0.52f, 0.58f, ParticleKind.TIRE_SMOKE)
+                spawnParticle(rrx, rry, altitudeMeters + 0.25f, -vx * 0.12f, -vy * 0.12f, 0.8f, 0.58f + slipRatio * 0.52f, 0.58f, ParticleKind.TIRE_SMOKE)
             }
             if (isNitroActive) {
                 val ex = x - cosH * (car.lengthMeters * 0.52f)
                 val ey = y - sinH * (car.lengthMeters * 0.52f)
-                spawnParticle(ex, ey, altitudeMeters + 0.38f, -cosH * 14f, -sinH * 14f, 0f, 0.55f, 0.22f, ParticleKind.NITRO_FLAME)
+                spawnParticle(ex, ey, altitudeMeters + 0.38f, -cosH * 15f, -sinH * 15f, 0f, 0.58f, 0.24f, ParticleKind.NITRO_FLAME)
             }
             if (isFlightThrusterActive) {
                 val ex = x - cosH * (car.lengthMeters * 0.50f)
                 val ey = y - sinH * (car.lengthMeters * 0.50f)
-                // Rear supersonic cold-gas mist
-                spawnParticle(ex, ey, altitudeMeters + 0.42f, -cosH * 18f, -sinH * 18f, -1.2f, 0.72f, 0.38f, ParticleKind.COLD_GAS)
+                // Twin rear supersonic cold-gas mist plumes
+                spawnParticle(ex - sinH * 0.34f, ey + cosH * 0.34f, altitudeMeters + 0.42f, -cosH * 20f, -sinH * 20f, -1.0f, 0.76f, 0.42f, ParticleKind.COLD_GAS)
+                spawnParticle(ex + sinH * 0.34f, ey - cosH * 0.34f, altitudeMeters + 0.42f, -cosH * 20f, -sinH * 20f, -1.0f, 0.76f, 0.42f, ParticleKind.COLD_GAS)
                 // Downward hover thruster vapor cloud
-                spawnParticle(x, y, max(0.15f, altitudeMeters - 0.2f), vx * 0.25f, vy * 0.25f, -9.5f, 0.85f, 0.45f, ParticleKind.COLD_GAS)
+                spawnParticle(x, y, max(0.15f, altitudeMeters - 0.2f), vx * 0.22f, vy * 0.22f, -10.5f, 0.92f, 0.48f, ParticleKind.COLD_GAS)
             }
         }
 
@@ -584,7 +626,7 @@ class DrivingPhysics {
                 p.y += p.vy * dt
                 p.alt = max(0.10f, p.alt + p.vz * dt)
                 if (p.kind == ParticleKind.TIRE_SMOKE || p.kind == ParticleKind.COLD_GAS) {
-                    p.radius += dt * (if (p.kind == ParticleKind.COLD_GAS) 3.4f else 2.6f)
+                    p.radius += dt * (if (p.kind == ParticleKind.COLD_GAS) 3.8f else 2.8f)
                     p.vx *= 0.93f
                     p.vy *= 0.93f
                 }
@@ -594,15 +636,15 @@ class DrivingPhysics {
     }
 
     private fun spawnCollisionSparks(cx: Float, cy: Float, nx: Float, ny: Float, speed: Float) {
-        val count = min(14, (speed * 0.6f).toInt().coerceAtLeast(5))
+        val count = min(16, (speed * 0.65f).toInt().coerceAtLeast(6))
         for (i in 0 until count) {
             val spread = (i - count * 0.5f) * 0.28f
-            val baseAngle = kotlin.math.atan2(ny, nx) + spread
-            val spd = 6f + (i % 4) * 4.5f
+            val baseAngle = atan2(ny, nx) + spread
+            val spd = 6.5f + (i % 4) * 4.8f
             spawnParticle(
                 cx, cy, altitudeMeters + 0.45f,
-                cos(baseAngle) * spd, sin(baseAngle) * spd, 2.2f,
-                0.28f, 0.28f + (i % 3) * 0.08f,
+                cos(baseAngle) * spd, sin(baseAngle) * spd, 2.4f,
+                0.30f, 0.30f + (i % 3) * 0.08f,
                 ParticleKind.SPARK
             )
         }
@@ -617,9 +659,11 @@ class DrivingPhysics {
         x: Float, y: Float, alt: Float, vx: Float, vy: Float, vz: Float,
         radius: Float, maxLife: Float, kind: ParticleKind
     ) {
-        if (particles.size >= 130) particles.removeAt(0)
+        if (particles.size >= 150) particles.removeAt(0)
         particles.add(Particle(x, y, alt, vx, vy, vz, radius, maxLife, maxLife, kind))
     }
+
+    private fun shortestAngleDelta(from: Float, to: Float): Float = normalizeAngle(to - from)
 
     private fun normalizeAngle(a: Float): Float {
         var r = a

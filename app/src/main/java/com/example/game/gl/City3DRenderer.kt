@@ -20,6 +20,9 @@ import com.example.game.world.Building
 import com.example.game.world.CityBlock
 import com.example.game.world.CityWorld
 import com.example.game.world.DistrictType
+import com.example.game.world.HighwayArch
+import com.example.game.world.RoofStyle
+import com.example.game.world.StuntRamp
 import com.example.game.world.TrafficLightPhase
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
@@ -50,6 +53,8 @@ class City3DRenderer(
     private lateinit var unitQuad: GlMesh
     private lateinit var unitBox: GlMesh
     private lateinit var unitWallBox: GlMesh
+    private lateinit var rampWedgeMesh: GlMesh
+    private lateinit var shockRingMesh: GlMesh
     private lateinit var skyDome: GlMesh
     private lateinit var lampPostMesh: GlMesh
     private lateinit var treeTrunkMesh: GlMesh
@@ -514,7 +519,7 @@ class City3DRenderer(
 
         // 3. Detailed 3D Skyscrapers & Urban Buildings
         val facadeTex = when (block.district) {
-            DistrictType.DOWNTOWN -> textures.facadeGlass
+            DistrictType.DOWNTOWN, DistrictType.HIGHWAY -> textures.facadeGlass
             DistrictType.MIDTOWN -> textures.facadeBrick
             DistrictType.INDUSTRIAL -> textures.facadeIndustrial
             DistrictType.PARK_WATERFRONT -> textures.facadeGlass
@@ -526,9 +531,19 @@ class City3DRenderer(
             drawBuilding3D(b, facadeTex, winGlow, nightFactor)
         }
 
-        // 4. 3D Layered Trees (only within 180m for crisp performance)
+        // 3b. 3D Stunt Launch Ramps & Overhead Grand Expressway Gantry Arches
         val bdx = centerX - camPosX
         val bdz = centerZ - camPosZ
+        if (bdx * bdx + bdz * bdz < 235f * 235f) {
+            for (i in block.stuntRamps.indices) {
+                drawStuntRamp3D(block.stuntRamps[i], nightFactor)
+            }
+            for (i in block.highwayArches.indices) {
+                drawHighwayArch3D(block.highwayArches[i], nightFactor)
+            }
+        }
+
+        // 4. 3D Layered Trees (only within 180m for crisp performance)
         if (bdx * bdx + bdz * bdz < 195f * 195f) {
             for (i in block.trees.indices) {
                 val t = block.trees[i]
@@ -565,6 +580,47 @@ class City3DRenderer(
         }
     }
 
+    private fun drawStuntRamp3D(r: StuntRamp, nightFactor: Float) {
+        // Metallic titanium/carbon ramp body
+        setMaterial(0.20f, 0.25f, 0.32f, 1f, 0f, 0f, 0f, 0.65f, 36f, useTex = false)
+        drawTransformedMesh(rampWedgeMesh, r.centerX, 0.02f, r.centerY, r.length, r.height, r.width, r.yawDeg)
+
+        // Glowing neon side guide rails & top launch lip beacon
+        val glow = 0.65f + nightFactor * 0.85f
+        val cr = r.accentColor.red
+        val cg = r.accentColor.green
+        val cb = r.accentColor.blue
+        setMaterial(cr, cg, cb, 1f, cr * glow, cg * glow, cb * glow, 0.5f, 24f, useTex = false)
+        val lipX = r.centerX + r.dirX * (r.length * 0.46f)
+        val lipZ = r.centerY + r.dirY * (r.length * 0.46f)
+        drawTransformedMesh(unitBox, lipX, r.height - 0.08f, lipZ, 0.65f, 0.22f, r.width + 0.18f, r.yawDeg)
+    }
+
+    private fun drawHighwayArch3D(arch: HighwayArch, nightFactor: Float) {
+        val halfSpan = arch.spanWidth * 0.5f
+        val rad = (arch.rotYDeg * PI / 180.0).toFloat()
+        val sideX = -sin(rad)
+        val sideZ = cos(rad)
+
+        // Twin steel support columns on either side of the highway
+        setMaterial(0.18f, 0.22f, 0.28f, 1f, 0f, 0f, 0f, 0.55f, 32f, useTex = false)
+        for (side in floatArrayOf(-1f, 1f)) {
+            val px = arch.x + sideX * (halfSpan * side)
+            val pz = arch.y + sideZ * (halfSpan * side)
+            drawTransformedMesh(unitBox, px, arch.height * 0.5f, pz, 0.85f, arch.height, 0.85f, arch.rotYDeg)
+        }
+        // Overhead structural gantry cross-beam
+        drawTransformedMesh(unitBox, arch.x, arch.height, arch.y, 1.15f, 1.10f, arch.spanWidth + 1.0f, arch.rotYDeg)
+
+        // Glowing neon highway directional sign board & overhead cyber strip
+        val glow = 0.65f + nightFactor * 0.95f
+        val nr = arch.neonColor.red
+        val ng = arch.neonColor.green
+        val nb = arch.neonColor.blue
+        setMaterial(nr, ng, nb, 1f, nr * glow, ng * glow, nb * glow, 0.4f, 20f, useTex = false)
+        drawTransformedMesh(unitBox, arch.x, arch.height + 0.15f, arch.y, 1.32f, 0.55f, arch.spanWidth * 0.68f, arch.rotYDeg)
+    }
+
     private fun drawBuilding3D(b: Building, facadeTex: Int, winGlow: Float, nightFactor: Float) {
         val cx = b.centerX
         val cz = b.centerY
@@ -582,15 +638,26 @@ class City3DRenderer(
             0.78f + b.baseColor.green * 0.35f,
             0.78f + b.baseColor.blue * 0.35f,
             1f, 0f, 0f, 0f,
-            spec = 0.32f, shine = 26f, useTex = true, uvX = uvX, uvY = uvY
+            spec = 0.34f, shine = 28f, useTex = true, uvX = uvX, uvY = uvY
         )
         drawTransformedMesh(unitWallBox, cx, 0.22f + h * 0.5f, cz, w, h, d, 0f)
         GLES20.glUniform1f(litShader.uNightWindowGlow, 0f)
 
-        // Rooftop slab & architectural penthouse
+        // Rooftop slab
         setMaterial(b.roofColor.red, b.roofColor.green, b.roofColor.blue, 1f, 0f, 0f, 0f, 0.14f, 12f, useTex = false)
         drawTransformedMesh(unitBox, cx, 0.22f + h + 0.35f, cz, w + 0.3f, 0.7f, d + 0.3f, 0f)
-        if (h > 22f) {
+
+        if (b.roofStyle == RoofStyle.HELIPAD) {
+            // Flat illuminated 3D Rooftop Helipad ('H') for landing the flying Tesla Roadster SpaceX!
+            val padY = 0.22f + h + 0.74f
+            val padSize = min(w, d) * 0.58f
+            val hGlow = 0.55f + nightFactor * 0.85f
+            setMaterial(0.98f, 0.80f, 0.08f, 1f, 0.95f * hGlow, 0.75f * hGlow, 0.05f * hGlow, 0.3f, 16f, useTex = false)
+            // Left, Right & Center 'H' bars on roof
+            drawTransformedMesh(unitBox, cx - padSize * 0.28f, padY, cz, 0.45f, 0.08f, padSize * 0.62f, 0f)
+            drawTransformedMesh(unitBox, cx + padSize * 0.28f, padY, cz, 0.45f, 0.08f, padSize * 0.62f, 0f)
+            drawTransformedMesh(unitBox, cx, padY, cz, padSize * 0.56f, 0.08f, 0.45f, 0f)
+        } else if (h > 22f) {
             drawTransformedMesh(unitBox, cx, 0.22f + h + 2.0f, cz, w * 0.42f, 2.8f, d * 0.42f, 0f)
         }
 
@@ -876,27 +943,62 @@ class City3DRenderer(
             }
         }
 
-        // 4b. SpaceX COPV Supersonic Cold-Gas Flight Thrusters (2 Rear Rocket Jets + 4 Downward Hover Plumes)
+        // 4b. SpaceX COPV Supersonic Cold-Gas Flight Thrusters (2 Rear Rocket Jets + Mach Shock Diamonds + 4 Downward Hover Plumes + Ground Shockwave)
         if (p.isFlightThrusterActive) {
             val jetFlicker = 0.92f + sin(viewModel.simTimeSec * 64f) * 0.22f
             val pitchDeg = (p.bodyPitchRad * 180.0 / PI).toFloat()
             val rollDeg = (p.bodyRollRad * 180.0 / PI).toFloat()
             GLES20.glUniform1f(skyShader.uUseTexture, 0f)
 
-            // Twin rear cold-gas rocket plumes
+            // Twin rear cold-gas rocket plumes (inner bright core + outer plasma envelope + Mach shock-diamond rings)
             for (side in floatArrayOf(-1f, 1f)) {
+                val tz = side * 0.32f
+                // Inner core
                 Matrix.setIdentityM(modelMatrix, 0)
                 Matrix.translateM(modelMatrix, 0, p.x, p.altitudeMeters + 0.02f, p.y)
                 Matrix.rotateM(modelMatrix, 0, yawDeg, 0f, 1f, 0f)
                 Matrix.rotateM(modelMatrix, 0, pitchDeg, 0f, 0f, 1f)
                 Matrix.rotateM(modelMatrix, 0, rollDeg, 1f, 0f, 0f)
-                Matrix.translateM(modelMatrix, 0, -2.42f, 0.50f, side * 0.34f)
-                Matrix.scaleM(modelMatrix, 0, 2.55f * jetFlicker, 0.28f, 0.28f)
+                Matrix.translateM(modelMatrix, 0, -2.42f, 0.50f, tz)
+                Matrix.scaleM(modelMatrix, 0, 2.85f * jetFlicker, 0.24f, 0.24f)
                 Matrix.multiplyMM(mvpMatrix, 0, vpMatrix, 0, modelMatrix, 0)
                 GLES20.glUniformMatrix4fv(skyShader.uMvpMatrix, 1, false, mvpMatrix, 0)
-                GLES20.glUniform4f(skyShader.uColorBottom, 0.85f, 0.98f, 1.0f, 0.96f)
-                GLES20.glUniform4f(skyShader.uColorTop, 0.22f, 0.88f, 1.0f, 0.0f)
+                GLES20.glUniform4f(skyShader.uColorBottom, 0.95f, 0.99f, 1.0f, 0.98f)
+                GLES20.glUniform4f(skyShader.uColorTop, 0.25f, 0.92f, 1.0f, 0.0f)
                 nitroFlameMesh.drawUnlit(skyShader)
+
+                // Outer wide plasma envelope
+                Matrix.setIdentityM(modelMatrix, 0)
+                Matrix.translateM(modelMatrix, 0, p.x, p.altitudeMeters + 0.02f, p.y)
+                Matrix.rotateM(modelMatrix, 0, yawDeg, 0f, 1f, 0f)
+                Matrix.rotateM(modelMatrix, 0, pitchDeg, 0f, 0f, 1f)
+                Matrix.rotateM(modelMatrix, 0, rollDeg, 1f, 0f, 0f)
+                Matrix.translateM(modelMatrix, 0, -2.40f, 0.50f, tz)
+                Matrix.scaleM(modelMatrix, 0, 3.45f * jetFlicker, 0.44f, 0.44f)
+                Matrix.multiplyMM(mvpMatrix, 0, vpMatrix, 0, modelMatrix, 0)
+                GLES20.glUniformMatrix4fv(skyShader.uMvpMatrix, 1, false, mvpMatrix, 0)
+                GLES20.glUniform4f(skyShader.uColorBottom, 0.05f, 0.78f, 1.0f, 0.55f)
+                GLES20.glUniform4f(skyShader.uColorTop, 0.05f, 0.45f, 1.0f, 0.0f)
+                nitroFlameMesh.drawUnlit(skyShader)
+
+                // 3 Supersonic Mach Shock-Diamond Nodes along each rocket plume!
+                for (dIdx in 0..2) {
+                    val distBack = -2.75f - dIdx * 0.65f * jetFlicker
+                    val ringScale = (0.22f - dIdx * 0.045f) * jetFlicker
+                    Matrix.setIdentityM(modelMatrix, 0)
+                    Matrix.translateM(modelMatrix, 0, p.x, p.altitudeMeters + 0.02f, p.y)
+                    Matrix.rotateM(modelMatrix, 0, yawDeg, 0f, 1f, 0f)
+                    Matrix.rotateM(modelMatrix, 0, pitchDeg, 0f, 0f, 1f)
+                    Matrix.rotateM(modelMatrix, 0, rollDeg, 1f, 0f, 0f)
+                    Matrix.translateM(modelMatrix, 0, distBack, 0.50f, tz)
+                    Matrix.rotateM(modelMatrix, 0, 90f, 0f, 0f, 1f)
+                    Matrix.scaleM(modelMatrix, 0, ringScale, 0.14f, ringScale)
+                    Matrix.multiplyMM(mvpMatrix, 0, vpMatrix, 0, modelMatrix, 0)
+                    GLES20.glUniformMatrix4fv(skyShader.uMvpMatrix, 1, false, mvpMatrix, 0)
+                    GLES20.glUniform4f(skyShader.uColorBottom, 0.85f, 0.98f, 1.0f, 0.82f - dIdx * 0.22f)
+                    GLES20.glUniform4f(skyShader.uColorTop, 0.25f, 0.90f, 1.0f, 0.0f)
+                    shockRingMesh.drawUnlit(skyShader)
+                }
             }
 
             // Four downward cold-gas hover jets beneath the chassis
@@ -908,15 +1010,29 @@ class City3DRenderer(
                     Matrix.rotateM(modelMatrix, 0, pitchDeg, 0f, 0f, 1f)
                     Matrix.rotateM(modelMatrix, 0, rollDeg, 1f, 0f, 0f)
                     Matrix.translateM(modelMatrix, 0, hx, 0.16f, hz)
-                    // Rotate -X cone +90 deg around Z so -X points straight down (-Y)
                     Matrix.rotateM(modelMatrix, 0, 90f, 0f, 0f, 1f)
-                    Matrix.scaleM(modelMatrix, 0, 1.85f * jetFlicker, 0.34f, 0.34f)
+                    Matrix.scaleM(modelMatrix, 0, 1.95f * jetFlicker, 0.36f, 0.36f)
                     Matrix.multiplyMM(mvpMatrix, 0, vpMatrix, 0, modelMatrix, 0)
                     GLES20.glUniformMatrix4fv(skyShader.uMvpMatrix, 1, false, mvpMatrix, 0)
                     GLES20.glUniform4f(skyShader.uColorBottom, 0.90f, 0.99f, 1.0f, 0.94f)
                     GLES20.glUniform4f(skyShader.uColorTop, 0.18f, 0.85f, 1.0f, 0.0f)
                     nitroFlameMesh.drawUnlit(skyShader)
                 }
+            }
+
+            // Pulsing Ground Hover Shockwave Ring when flying close to the ground (< 11m)
+            if (p.altitudeMeters < 11f) {
+                val wavePhase = (viewModel.simTimeSec * 2.8f) % 1f
+                val waveRadius = 2.2f + wavePhase * 4.6f
+                val waveAlpha = (1f - wavePhase) * (1f - p.altitudeMeters / 11f) * 0.55f
+                Matrix.setIdentityM(modelMatrix, 0)
+                Matrix.translateM(modelMatrix, 0, p.x, 0.06f, p.y)
+                Matrix.scaleM(modelMatrix, 0, waveRadius, 0.35f, waveRadius)
+                Matrix.multiplyMM(mvpMatrix, 0, vpMatrix, 0, modelMatrix, 0)
+                GLES20.glUniformMatrix4fv(skyShader.uMvpMatrix, 1, false, mvpMatrix, 0)
+                GLES20.glUniform4f(skyShader.uColorBottom, 0.45f, 0.95f, 1.0f, waveAlpha)
+                GLES20.glUniform4f(skyShader.uColorTop, 0.45f, 0.95f, 1.0f, 0.0f)
+                shockRingMesh.drawUnlit(skyShader)
             }
         }
 
@@ -1047,6 +1163,29 @@ class City3DRenderer(
         unitQuad = MeshBuilder(64).apply { addHorizontalUnitQuad() }.build()
         unitBox = MeshBuilder(320).apply { addBox(0f, 0f, 0f, 1f, 1f, 1f) }.build()
         unitWallBox = MeshBuilder(256).apply { addBoxSideWalls(0f, 0f, 0f, 1f, 1f, 1f) }.build()
+
+        // 3D Wedge Stunt Ramp mesh: rises from Y=0 at X=-0.5 to Y=1 at X=+0.5 across Z in [-0.5, +0.5]
+        rampWedgeMesh = MeshBuilder(320).apply {
+            // Sloped ramp deck
+            addQuad(-0.5f, 0f, 0.5f, 0f, 0f, 0.5f, 1f, 0.5f, 1f, 0f, 0.5f, 1f, -0.5f, 1f, 1f, -0.5f, 0f, -0.5f, 0f, 1f)
+            // Vertical back face at X=+0.5
+            addQuad(0.5f, 0f, -0.5f, 0f, 0f, 0.5f, 1f, -0.5f, 0f, 1f, 0.5f, 1f, 0.5f, 1f, 1f, 0.5f, 0f, 0.5f, 1f, 0f)
+            // Left & right triangular side walls
+            addTriangle(-0.5f, 0f, 0.5f, 0f, 0f, 0.5f, 0f, 0.5f, 1f, 0f, 0.5f, 1f, 0.5f, 1f, 1f)
+            addTriangle(0.5f, 0f, -0.5f, 1f, 0f, -0.5f, 0f, -0.5f, 0f, 0f, 0.5f, 1f, -0.5f, 1f, 1f)
+        }.build()
+
+        // Hollow glowing ring mesh for Mach shock diamonds and hover shockwaves
+        shockRingMesh = MeshBuilder(512).apply {
+            val segs = 16
+            val step = (2.0 * PI / segs).toFloat()
+            for (i in 0 until segs) {
+                val a0 = i * step; val a1 = (i + 1) * step
+                val c0 = cos(a0); val s0 = sin(a0)
+                val c1 = cos(a1); val s1 = sin(a1)
+                addQuad(c0, 0f, s0, 0f, 0f, c1, 0f, s1, 1f, 0f, c1 * 0.72f, 1f, s1 * 0.72f, 1f, 1f, c0 * 0.72f, 1f, s0 * 0.72f, 0f, 1f)
+            }
+        }.build()
 
         // Smooth cylindrical sky dome with V=0 at horizon, V=1 at zenith
         skyDome = MeshBuilder(2048).apply {

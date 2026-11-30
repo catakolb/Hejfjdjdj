@@ -1,14 +1,18 @@
 package com.example.game.world
 
 import androidx.compose.ui.graphics.Color
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
+import kotlin.math.sqrt
 
 enum class DistrictType {
     DOWNTOWN,
+    HIGHWAY,
     MIDTOWN,
     PARK_WATERFRONT,
     INDUSTRIAL
@@ -18,8 +22,8 @@ enum class RoofStyle {
     FLAT_HVAC,
     HELIPAD,
     GLASS_SKYLIGHT,
-    NEON_CROWN,
-    WAREHOUSE_RIBBED
+    WAREHOUSE_RIBBED,
+    NEON_CROWN
 }
 
 data class Building(
@@ -27,14 +31,14 @@ data class Building(
     val top: Float,
     val right: Float,
     val bottom: Float,
-    val heightMeters: Float,       // 8m..78m
+    val heightMeters: Float,
     val baseColor: Color,
     val roofColor: Color,
     val windowTint: Color,
-    val neonAccent: Color?,        // glowing downtown skyline trim
+    val neonAccent: Color?,
     val roofStyle: RoofStyle,
-    val windowCols: Int,
     val windowRows: Int,
+    val windowCols: Int,
     val litSeed: Int
 ) {
     val width: Float get() = right - left
@@ -43,12 +47,18 @@ data class Building(
     val centerY: Float get() = (top + bottom) * 0.5f
 }
 
-data class ParkTree(
+data class TreeProp(
     val x: Float,
     val y: Float,
     val radius: Float,
     val heightMeters: Float,
     val shadeVariant: Int
+)
+
+data class StreetLamp(
+    val x: Float,
+    val y: Float,
+    val warm: Boolean
 )
 
 data class WaterPool(
@@ -59,10 +69,32 @@ data class WaterPool(
     val cornerRadius: Float
 )
 
-data class StreetLamp(
+/**
+ * 3D Stunt Launch Ramp placed on Grand Highways and Drift/Stunt Plazas.
+ * Driving over a ramp smoothly elevates the car and launches it into mid-air!
+ */
+data class StuntRamp(
+    val centerX: Float,
+    val centerY: Float,
+    val length: Float,
+    val width: Float,
+    val height: Float,
+    val dirX: Float,      // Unit vector pointing up the ramp toward the launch lip
+    val dirY: Float,
+    val yawDeg: Float,
+    val accentColor: Color
+)
+
+/**
+ * Towering 3D Highway Gantry Arch spanning across the Grand Expressway avenues.
+ */
+data class HighwayArch(
     val x: Float,
     val y: Float,
-    val warm: Boolean
+    val spanWidth: Float,
+    val height: Float,
+    val rotYDeg: Float,
+    val neonColor: Color
 )
 
 data class CityBlock(
@@ -72,9 +104,11 @@ data class CityBlock(
     val isPark: Boolean,
     val isDriftPlaza: Boolean,
     val buildings: List<Building>,
-    val trees: List<ParkTree>,
+    val trees: List<TreeProp>,
+    val lamps: List<StreetLamp>,
     val waterPool: WaterPool?,
-    val lamps: List<StreetLamp>
+    val stuntRamps: List<StuntRamp>,
+    val highwayArches: List<HighwayArch>
 )
 
 enum class TrafficLightPhase {
@@ -84,161 +118,236 @@ enum class TrafficLightPhase {
     EW_AMBER
 }
 
+data class CollisionResult(
+    val hit: Boolean,
+    val resolvedX: Float,
+    val resolvedY: Float,
+    val normalX: Float,
+    val normalY: Float,
+    val floorHeight: Float = 0f
+)
+
+data class RampSample(
+    val onRamp: Boolean,
+    val rampHeight: Float,
+    val slopeRatio: Float, // height / length when moving up the ramp
+    val dirX: Float,
+    val dirY: Float
+)
+
 /**
- * Deterministic infinite open-world procedural city generator.
- * All coordinates are in real-world meters.
- * Vertical roads run along x = k * BLOCK_SIZE; horizontal roads run along y = m * BLOCK_SIZE.
+ * Deterministic infinite procedural open-world city generator.
+ * Any coordinate (x, y) in meters maps seamlessly to wide multi-lane avenues,
+ * Grand Expressway Highways (Автомагистраль), 3D stunt ramps, intersections,
+ * districts, parks, and 3D buildings.
  */
 class CityWorld {
     companion object {
-        const val BLOCK_SIZE = 108f
-        const val ROAD_WIDTH = 22f
-        const val ROAD_HALF = ROAD_WIDTH * 0.5f
-        const val SIDEWALK_WIDTH = 4.5f
-        const val LANE_INNER_OFFSET = 3.2f
-        const val LANE_OUTER_OFFSET = 7.4f
-        private const val MAX_CACHED_BLOCKS = 128
+        const val BLOCK_SIZE = 136f        // Wide, open 136m x 136m city grid cell
+        const val ROAD_WIDTH = 28f         // Spacious 28m multi-lane boulevard/highway width
+        const val ROAD_HALF = ROAD_WIDTH * 0.5f // 14m
+        const val SIDEWALK_WIDTH = 3.6f
+
+        // Two lanes per direction on every avenue (right-hand traffic)
+        const val LANE_INNER_OFFSET = 3.8f
+        const val LANE_OUTER_OFFSET = 9.6f
     }
 
-    private val blockCache = object : LinkedHashMap<Long, CityBlock>(64, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, CityBlock>?): Boolean {
-            return size > MAX_CACHED_BLOCKS
-        }
-    }
+    // Thread-safe cache so both the OpenGL 3D render thread and Compose UI minimap/world-map thread can query blocks safely
+    private val blockCache = ConcurrentHashMap<Long, CityBlock>()
 
     fun blockCoord(worldMeters: Float): Int = floor(worldMeters / BLOCK_SIZE).toInt()
 
+    fun nearestIntersectionIndex(worldMeters: Float): Int =
+        floor((worldMeters + BLOCK_SIZE * 0.5f) / BLOCK_SIZE).toInt()
+
+    fun isHighwayAvenueX(ix: Int): Boolean = ix == 0 || abs(ix) % 4 == 0
+    fun isHighwayAvenueY(iy: Int): Boolean = iy == 0 || abs(iy) % 4 == 0
+
     fun getBlock(bx: Int, by: Int): CityBlock {
         val key = (bx.toLong() shl 32) or (by.toLong() and 0xFFFFFFFFL)
-        return blockCache.getOrPut(key) { generateBlock(bx, by) }
+        blockCache[key]?.let { return it }
+        if (blockCache.size > 480) {
+            blockCache.clear()
+        }
+        val created = generateBlock(bx, by)
+        blockCache[key] = created
+        return created
     }
 
     fun districtAt(worldX: Float, worldY: Float): DistrictType {
-        return computeDistrict(blockCoord(worldX), blockCoord(worldY))
-    }
-
-    fun isOnRoad(worldX: Float, worldY: Float): Boolean {
-        val modX = ((worldX % BLOCK_SIZE) + BLOCK_SIZE) % BLOCK_SIZE
-        val modY = ((worldY % BLOCK_SIZE) + BLOCK_SIZE) % BLOCK_SIZE
-        val distRoadX = min(modX, BLOCK_SIZE - modX)
-        val distRoadY = min(modY, BLOCK_SIZE - modY)
-        return distRoadX <= ROAD_HALF || distRoadY <= ROAD_HALF
-    }
-
-    fun isInParkGrass(worldX: Float, worldY: Float): Boolean {
-        if (isOnRoad(worldX, worldY)) return false
-        val block = getBlock(blockCoord(worldX), blockCoord(worldY))
-        return block.isPark
+        return getBlock(blockCoord(worldX), blockCoord(worldY)).district
     }
 
     /**
-     * Traffic light phase at intersection (ix, iy) given elapsed simulation seconds.
+     * Checks whether the car at (worldX, worldY) is currently on a 3D Stunt Ramp
+     * in the surrounding blocks or highway avenues.
+     */
+    fun sampleRampAt(worldX: Float, worldY: Float): RampSample {
+        val cBx = blockCoord(worldX)
+        val cBy = blockCoord(worldY)
+        for (by in (cBy - 1)..(cBy + 1)) {
+            for (bx in (cBx - 1)..(cBx + 1)) {
+                val ramps = getBlock(bx, by).stuntRamps
+                for (i in ramps.indices) {
+                    val r = ramps[i]
+                    val dx = worldX - r.centerX
+                    val dy = worldY - r.centerY
+                    // Project onto ramp local forward (dirX, dirY) and lateral (-dirY, dirX)
+                    val along = dx * r.dirX + dy * r.dirY
+                    val lat = -dx * r.dirY + dy * r.dirX
+                    val halfL = r.length * 0.5f
+                    val halfW = r.width * 0.5f
+                    if (along in -halfL..(halfL + 1.2f) && abs(lat) <= halfW) {
+                        val progress = ((along + halfL) / r.length).coerceIn(0f, 1f)
+                        // Smooth curved ramp profile for silky transition from flat asphalt to launch angle
+                        val h = r.height * (progress * 0.35f + progress * progress * 0.65f)
+                        val slope = (r.height / r.length) * (0.35f + 1.30f * progress)
+                        return RampSample(
+                            onRamp = true,
+                            rampHeight = h,
+                            slopeRatio = slope,
+                            dirX = r.dirX,
+                            dirY = r.dirY
+                        )
+                    }
+                }
+            }
+        }
+        return RampSample(false, 0f, 0f, 1f, 0f)
+    }
+
+    /**
+     * Deterministic traffic light cycle per intersection (ix, iy) with green-wave offset.
+     * Highway avenues get extended green priority phases for uninterrupted high-speed driving.
      */
     fun trafficLightPhase(ix: Int, iy: Int, simTimeSec: Float): TrafficLightPhase {
-        val offset = ((ix * 7 + iy * 13) and 15) * 1.25f
-        val cycle = (simTimeSec + offset) % 24f
+        val cycle = 22f
+        val offset = ((ix * 7 + iy * 13) and 15) * 1.1f
+        val t = ((simTimeSec + offset) % cycle + cycle) % cycle
+        val ewHighway = isHighwayAvenueY(iy) && !isHighwayAvenueX(ix)
+        val nsHighway = isHighwayAvenueX(ix) && !isHighwayAvenueY(iy)
         return when {
-            cycle < 9.5f -> TrafficLightPhase.NS_GREEN
-            cycle < 12.0f -> TrafficLightPhase.NS_AMBER
-            cycle < 21.5f -> TrafficLightPhase.EW_GREEN
-            else -> TrafficLightPhase.EW_AMBER
+            ewHighway -> when {
+                t < 4.5f -> TrafficLightPhase.NS_GREEN
+                t < 6.5f -> TrafficLightPhase.NS_AMBER
+                t < 20.0f -> TrafficLightPhase.EW_GREEN
+                else -> TrafficLightPhase.EW_AMBER
+            }
+            nsHighway -> when {
+                t < 15.5f -> TrafficLightPhase.NS_GREEN
+                t < 17.5f -> TrafficLightPhase.NS_AMBER
+                t < 20.5f -> TrafficLightPhase.EW_GREEN
+                else -> TrafficLightPhase.EW_AMBER
+            }
+            else -> when {
+                t < 8.5f -> TrafficLightPhase.NS_GREEN
+                t < 11.0f -> TrafficLightPhase.NS_AMBER
+                t < 19.5f -> TrafficLightPhase.EW_GREEN
+                else -> TrafficLightPhase.EW_AMBER
+            }
         }
     }
 
-    /**
-     * Fast circle vs building AABB collision resolution in surrounding blocks.
-     * Returns pushed-out (x, y) and collision impact normal if hit.
-     */
-    data class CollisionHit(
-        val resolvedX: Float,
-        val resolvedY: Float,
-        val normalX: Float,
-        val normalY: Float,
-        val hit: Boolean,
-        val floorHeight: Float = 0f
-    )
+    fun isInParkGrass(worldX: Float, worldY: Float): Boolean {
+        val bx = blockCoord(worldX)
+        val by = blockCoord(worldY)
+        val block = getBlock(bx, by)
+        if (!block.isPark) return false
+        val localX = worldX - bx * BLOCK_SIZE
+        val localY = worldY - by * BLOCK_SIZE
+        val margin = ROAD_HALF + SIDEWALK_WIDTH
+        return localX > margin && localX < (BLOCK_SIZE - margin) &&
+            localY > margin && localY < (BLOCK_SIZE - margin)
+    }
 
+    /**
+     * Resolves circle vs 3D building AABB collisions across neighboring blocks.
+     * Supports 3D flight: when flying above a building's height, the car clears it and can land on the roof!
+     */
     fun resolveBuildingCollision(
         x: Float,
         y: Float,
         radius: Float,
         altitudeMeters: Float = 0f
-    ): CollisionHit {
-        val bx = blockCoord(x)
-        val by = blockCoord(y)
-        var rx = x
-        var ry = y
-        var nx = 0f
-        var ny = 0f
-        var anyHit = false
-        var floorHeight = 0f
+    ): CollisionResult {
+        var curX = x
+        var curY = y
+        var hitAny = false
+        var outNx = 0f
+        var outNy = 0f
+        var supportFloor = 0f
 
-        for (dy in -1..1) {
-            for (dx in -1..1) {
-                val block = getBlock(bx + dx, by + dy)
-                val buildings = block.buildings
-                for (i in buildings.indices) {
-                    val b = buildings[i]
-                    val roofY = b.heightMeters + 0.92f
-                    // If flying above the roof, no side-wall collision; roof acts as a solid landing surface!
-                    if (altitudeMeters >= roofY - 0.65f) {
-                        if (rx in (b.left - radius * 0.4f)..(b.right + radius * 0.4f) &&
-                            ry in (b.top - radius * 0.4f)..(b.bottom + radius * 0.4f)
-                        ) {
-                            floorHeight = max(floorHeight, roofY)
+        val centerBx = blockCoord(x)
+        val centerBy = blockCoord(y)
+
+        for (by in (centerBy - 1)..(centerBy + 1)) {
+            for (bx in (centerBx - 1)..(centerBx + 1)) {
+                val block = getBlock(bx, by)
+                for (i in block.buildings.indices) {
+                    val b = block.buildings[i]
+                    val roofTop = b.heightMeters + 0.25f
+                    if (altitudeMeters >= roofTop - 0.85f) {
+                        val insideFootprint = curX >= b.left - radius * 0.45f &&
+                            curX <= b.right + radius * 0.45f &&
+                            curY >= b.top - radius * 0.45f &&
+                            curY <= b.bottom + radius * 0.45f
+                        if (insideFootprint && roofTop > supportFloor) {
+                            supportFloor = roofTop
                         }
                         continue
                     }
 
-                    val closestX = rx.coerceIn(b.left, b.right)
-                    val closestY = ry.coerceIn(b.top, b.bottom)
-                    val diffX = rx - closestX
-                    val diffY = ry - closestY
-                    val distSq = diffX * diffX + diffY * diffY
+                    val closestX = curX.coerceIn(b.left, b.right)
+                    val closestY = curY.coerceIn(b.top, b.bottom)
+                    val dx = curX - closestX
+                    val dy = curY - closestY
+                    val distSq = dx * dx + dy * dy
+
                     if (distSq < radius * radius) {
-                        anyHit = true
+                        hitAny = true
                         if (distSq > 0.0001f) {
-                            val dist = kotlin.math.sqrt(distSq)
-                            val pen = radius - dist
-                            val ux = diffX / dist
-                            val uy = diffY / dist
-                            rx += ux * pen
-                            ry += uy * pen
-                            nx = ux
-                            ny = uy
+                            val dist = sqrt(distSq)
+                            val nx = dx / dist
+                            val ny = dy / dist
+                            val overlap = radius - dist
+                            curX += nx * overlap
+                            curY += ny * overlap
+                            outNx = nx
+                            outNy = ny
                         } else {
-                            // Inside building footprint: push out along nearest edge
-                            val dLeft = abs(rx - b.left)
-                            val dRight = abs(b.right - rx)
-                            val dTop = abs(ry - b.top)
-                            val dBottom = abs(b.bottom - ry)
-                            val m = min(min(dLeft, dRight), min(dTop, dBottom))
-                            when (m) {
-                                dLeft -> { rx = b.left - radius; nx = -1f; ny = 0f }
-                                dRight -> { rx = b.right + radius; nx = 1f; ny = 0f }
-                                dTop -> { ry = b.top - radius; nx = 0f; ny = -1f }
-                                else -> { ry = b.bottom + radius; nx = 0f; ny = 1f }
+                            val dLeft = abs(curX - b.left)
+                            val dRight = abs(b.right - curX)
+                            val dTop = abs(curY - b.top)
+                            val dBottom = abs(b.bottom - curY)
+                            val minD = min(min(dLeft, dRight), min(dTop, dBottom))
+                            when (minD) {
+                                dLeft -> { curX = b.left - radius; outNx = -1f; outNy = 0f }
+                                dRight -> { curX = b.right + radius; outNx = 1f; outNy = 0f }
+                                dTop -> { curY = b.top - radius; outNx = 0f; outNy = -1f }
+                                else -> { curY = b.bottom + radius; outNx = 0f; outNy = 1f }
                             }
                         }
                     }
                 }
             }
         }
-        return CollisionHit(rx, ry, nx, ny, anyHit, floorHeight)
+        return CollisionResult(hitAny, curX, curY, outNx, outNy, supportFloor)
     }
 
     /**
-     * Find a guaranteed scenic teleport coordinate for a given district type near the origin.
+     * Finds a safe road coordinate for a given district type so players can fast-travel anywhere.
      */
     fun findDistrictSpawn(target: DistrictType): Pair<Float, Float> {
-        if (target == DistrictType.DOWNTOWN) return 0f to 3.2f
-        for (r in 1..28) {
-            for (bx in -r..r) {
-                for (by in -r..r) {
-                    if (abs(bx) != r && abs(by) != r) continue
-                    if (computeDistrict(bx, by) == target) {
-                        val wx = bx * BLOCK_SIZE + BLOCK_SIZE * 0.5f
-                        val wy = by * BLOCK_SIZE + LANE_INNER_OFFSET
+        if (target == DistrictType.DOWNTOWN) return 0f to LANE_INNER_OFFSET
+        if (target == DistrictType.HIGHWAY) return (BLOCK_SIZE * 2f) to LANE_INNER_OFFSET
+        for (radius in 1..28) {
+            for (dy in -radius..radius) {
+                for (dx in -radius..radius) {
+                    if (abs(dx) != radius && abs(dy) != radius) continue
+                    if (computeDistrict(dx, dy) == target) {
+                        val wx = dx * BLOCK_SIZE + BLOCK_SIZE * 0.5f
+                        val wy = dy * BLOCK_SIZE + LANE_INNER_OFFSET
                         return wx to wy
                     }
                 }
@@ -248,13 +357,15 @@ class CityWorld {
     }
 
     fun computeDistrict(bx: Int, by: Int): DistrictType {
-        // Keep origin cluster as dramatic Downtown
+        // Central Downtown core around origin
         if (abs(bx) <= 1 && abs(by) <= 1) return DistrictType.DOWNTOWN
-        val nx = bx * 0.24f
-        val ny = by * 0.24f
-        val wave1 = sin(nx * 1.15f + sin(ny * 0.85f) * 1.4f)
-        val wave2 = sin(ny * 1.25f - sin(nx * 0.75f) * 1.3f)
-        val combined = (wave1 + wave2) * 0.5f
+        // Grand East-West & North-South Expressway Corridors (Автомагистраль)
+        if (by == 0 || (abs(bx) % 4 == 0 && abs(bx) >= 4) || (abs(by) % 4 == 0 && abs(by) >= 4)) {
+            return DistrictType.HIGHWAY
+        }
+        val n1 = sin(bx * 0.34f + cos(by * 0.29f) * 1.4f)
+        val n2 = cos(by * 0.31f - sin(bx * 0.27f) * 1.3f)
+        val combined = (n1 + n2) * 0.5f
         return when {
             combined > 0.34f -> DistrictType.DOWNTOWN
             combined > -0.10f -> DistrictType.MIDTOWN
@@ -263,18 +374,25 @@ class CityWorld {
         }
     }
 
-    private fun hash(bx: Int, by: Int, salt: Int): Int {
-        var h = bx * 374761393 + by * 668265263 + salt * 1442695041
-        h = (h xor (h ushr 13)) * 1274126177
-        return h xor (h ushr 16)
-    }
-
-    private fun rand01(bx: Int, by: Int, salt: Int): Float {
-        return ((hash(bx, by, salt) and 0x7FFFFFFF) % 10000) / 10000f
-    }
-
     private fun generateBlock(bx: Int, by: Int): CityBlock {
         val district = computeDistrict(bx, by)
+        val roll = rand01(bx, by, 1)
+
+        val isPark = when (district) {
+            DistrictType.PARK_WATERFRONT -> roll < 0.82f
+            DistrictType.MIDTOWN -> roll < 0.22f
+            DistrictType.DOWNTOWN -> roll < 0.14f && (abs(bx) + abs(by) > 1)
+            DistrictType.HIGHWAY -> false
+            DistrictType.INDUSTRIAL -> false
+        }
+
+        val isDriftPlaza = !isPark && (
+            district == DistrictType.HIGHWAY ||
+                (district == DistrictType.INDUSTRIAL && roll > 0.55f) ||
+                (district == DistrictType.DOWNTOWN && roll > 0.78f) ||
+                (district == DistrictType.MIDTOWN && roll > 0.80f)
+            )
+
         val blockLeft = bx * BLOCK_SIZE + ROAD_HALF
         val blockTop = by * BLOCK_SIZE + ROAD_HALF
         val blockRight = (bx + 1) * BLOCK_SIZE - ROAD_HALF
@@ -286,117 +404,203 @@ class CityWorld {
         val innerBottom = blockBottom - SIDEWALK_WIDTH
         val innerW = innerRight - innerLeft
         val innerH = innerBottom - innerTop
-
-        val roll = rand01(bx, by, 1)
-        val isPark = when (district) {
-            DistrictType.PARK_WATERFRONT -> roll < 0.78f
-            DistrictType.MIDTOWN -> roll < 0.18f
-            DistrictType.DOWNTOWN -> roll < 0.10f && (abs(bx) + abs(by) > 1)
-            DistrictType.INDUSTRIAL -> false
-        }
-        val isDriftPlaza = !isPark && (
-            (district == DistrictType.INDUSTRIAL && roll > 0.72f) ||
-                (district == DistrictType.DOWNTOWN && roll > 0.90f)
-            )
+        val centerX = (innerLeft + innerRight) * 0.5f
+        val centerY = (innerTop + innerBottom) * 0.5f
 
         val buildings = mutableListOf<Building>()
-        val trees = mutableListOf<ParkTree>()
+        val trees = mutableListOf<TreeProp>()
+        val stuntRamps = mutableListOf<StuntRamp>()
+        val highwayArches = mutableListOf<HighwayArch>()
         var waterPool: WaterPool? = null
 
-        // Street lamps along the block sidewalk corners & midpoints
+        val warmLamps = district != DistrictType.DOWNTOWN && district != DistrictType.HIGHWAY
         val lamps = listOf(
-            StreetLamp(blockLeft + 2.2f, blockTop + 2.2f, district != DistrictType.DOWNTOWN),
-            StreetLamp(blockRight - 2.2f, blockTop + 2.2f, district != DistrictType.DOWNTOWN),
-            StreetLamp(blockLeft + 2.2f, blockBottom - 2.2f, district != DistrictType.DOWNTOWN),
-            StreetLamp(blockRight - 2.2f, blockBottom - 2.2f, district != DistrictType.DOWNTOWN),
-            StreetLamp((blockLeft + blockRight) * 0.5f, blockTop + 2.0f, district != DistrictType.DOWNTOWN),
-            StreetLamp((blockLeft + blockRight) * 0.5f, blockBottom - 2.0f, district != DistrictType.DOWNTOWN)
+            StreetLamp(blockLeft + 2.4f, blockTop + 2.4f, warmLamps),
+            StreetLamp(blockRight - 2.4f, blockTop + 2.4f, warmLamps),
+            StreetLamp(blockLeft + 2.4f, blockBottom - 2.4f, warmLamps),
+            StreetLamp(blockRight - 2.4f, blockBottom - 2.4f, warmLamps),
+            StreetLamp((blockLeft + blockRight) * 0.5f, blockTop + 2.2f, warmLamps),
+            StreetLamp((blockLeft + blockRight) * 0.5f, blockBottom - 2.2f, warmLamps)
         )
 
-        if (isPark) {
-            if (district == DistrictType.PARK_WATERFRONT || rand01(bx, by, 2) > 0.4f) {
-                val padX = innerW * (0.18f + rand01(bx, by, 3) * 0.12f)
-                val padY = innerH * (0.20f + rand01(bx, by, 4) * 0.12f)
-                waterPool = WaterPool(
-                    left = innerLeft + padX,
-                    top = innerTop + padY,
-                    right = innerRight - padX,
-                    bottom = innerBottom - padY,
-                    cornerRadius = 10f
+        // Overhead Highway Gantries & Roadside Stunt Ramps along Grand Expressway avenues
+        if (isHighwayAvenueY(by)) {
+            val roadX = bx * BLOCK_SIZE + BLOCK_SIZE * 0.5f
+            val roadY = by * BLOCK_SIZE
+            highwayArches.add(
+                HighwayArch(
+                    x = roadX,
+                    y = roadY,
+                    spanWidth = ROAD_WIDTH + 3.4f,
+                    height = 9.4f,
+                    rotYDeg = 90f,
+                    neonColor = if (abs(bx) % 2 == 0) Color(0xFF00E5FF) else Color(0xFF10B981)
+                )
+            )
+            // High-speed highway stunt ramp on the outer express lane every 2 blocks!
+            if (abs(bx) % 2 == 1) {
+                val eastbound = bx >= 0
+                stuntRamps.add(
+                    StuntRamp(
+                        centerX = roadX,
+                        centerY = roadY + (if (eastbound) LANE_OUTER_OFFSET else -LANE_OUTER_OFFSET),
+                        length = 16.5f,
+                        width = 5.4f,
+                        height = 2.75f,
+                        dirX = if (eastbound) 1f else -1f,
+                        dirY = 0f,
+                        yawDeg = if (eastbound) 0f else 180f,
+                        accentColor = Color(0xFF00E5FF)
+                    )
                 )
             }
-            // Trees around the park perimeter avoiding water
-            val treeCount = 12 + (abs(hash(bx, by, 5)) % 9)
-            for (t in 0 until treeCount) {
-                val tx = innerLeft + 5f + rand01(bx, by, 100 + t * 2) * (innerW - 10f)
-                val ty = innerTop + 5f + rand01(bx, by, 101 + t * 2) * (innerH - 10f)
-                val inWater = waterPool != null &&
-                    tx > waterPool.left - 3f && tx < waterPool.right + 3f &&
-                    ty > waterPool.top - 3f && ty < waterPool.bottom + 3f
-                if (!inWater) {
-                    trees.add(
-                        ParkTree(
-                            x = tx,
-                            y = ty,
-                            radius = 3.2f + rand01(bx, by, 200 + t) * 2.6f,
-                            heightMeters = 6f + rand01(bx, by, 250 + t) * 5f,
-                            shadeVariant = abs(hash(bx, by, 300 + t)) % 3
+        }
+
+        if (isHighwayAvenueX(bx) && abs(by) % 2 == 1) {
+            val roadX = bx * BLOCK_SIZE
+            val roadY = by * BLOCK_SIZE + BLOCK_SIZE * 0.5f
+            highwayArches.add(
+                HighwayArch(
+                    x = roadX,
+                    y = roadY,
+                    spanWidth = ROAD_WIDTH + 3.4f,
+                    height = 9.4f,
+                    rotYDeg = 0f,
+                    neonColor = Color(0xFFFF6B2B)
+                )
+            )
+            val southbound = by >= 0
+            stuntRamps.add(
+                StuntRamp(
+                    centerX = roadX + (if (southbound) -LANE_OUTER_OFFSET else LANE_OUTER_OFFSET),
+                    centerY = roadY,
+                    length = 16.5f,
+                    width = 5.4f,
+                    height = 2.75f,
+                    dirX = 0f,
+                    dirY = if (southbound) 1f else -1f,
+                    yawDeg = if (southbound) -90f else 90f,
+                    accentColor = Color(0xFFFF6B2B)
+                )
+            )
+        }
+
+        if (isPark) {
+            if (district == DistrictType.PARK_WATERFRONT || rand01(bx, by, 2) > 0.35f) {
+                val pMarginX = innerW * (0.18f + rand01(bx, by, 3) * 0.08f)
+                val pMarginY = innerH * (0.18f + rand01(bx, by, 4) * 0.08f)
+                waterPool = WaterPool(
+                    left = innerLeft + pMarginX,
+                    top = innerTop + pMarginY,
+                    right = innerRight - pMarginX,
+                    bottom = innerBottom - pMarginY,
+                    cornerRadius = 12f
+                )
+            }
+            val treeCount = 10 + (rand01(bx, by, 5) * 8).toInt()
+            for (i in 0 until treeCount) {
+                val tx = innerLeft + 5f + rand01(bx, by, 10 + i * 2) * (innerW - 10f)
+                val ty = innerTop + 5f + rand01(bx, by, 11 + i * 2) * (innerH - 10f)
+                val insideWater = waterPool?.let {
+                    tx > it.left - 3.5f && tx < it.right + 3.5f && ty > it.top - 3.5f && ty < it.bottom + 3.5f
+                } ?: false
+                if (!insideWater) {
+                    val r = 3.2f + rand01(bx, by, 50 + i) * 2.4f
+                    trees.add(TreeProp(tx, ty, r, r * 2.6f, i % 3))
+                }
+            }
+        } else if (isDriftPlaza) {
+            // Wide-open stunt & drift arena with only 1 sleek corner landmark tower + 2 opposing stunt jump ramps!
+            buildings.add(
+                createBuilding(
+                    left = innerLeft + 4f,
+                    top = innerTop + 4f,
+                    right = innerLeft + innerW * 0.32f,
+                    bottom = innerTop + innerH * 0.30f,
+                    district = district,
+                    seed = hashCoords(bx, by, 99)
+                )
+            )
+            // Dual stunt launch ramps inside the open plaza
+            stuntRamps.add(
+                StuntRamp(
+                    centerX = centerX + 8f,
+                    centerY = centerY + 18f,
+                    length = 15.0f,
+                    width = 6.2f,
+                    height = 3.1f,
+                    dirX = 1f,
+                    dirY = 0f,
+                    yawDeg = 0f,
+                    accentColor = Color(0xFF10B981)
+                )
+            )
+            stuntRamps.add(
+                StuntRamp(
+                    centerX = centerX + 18f,
+                    centerY = centerY - 12f,
+                    length = 15.0f,
+                    width = 6.2f,
+                    height = 3.1f,
+                    dirX = 0f,
+                    dirY = -1f,
+                    yawDeg = 90f,
+                    accentColor = Color(0xFF00E5FF)
+                )
+            )
+        } else {
+            // Spacious open-city architectural layout: wide central drive-through courtyard & 2-3 dramatic towers
+            val alleyGap = when (district) {
+                DistrictType.DOWNTOWN -> 16.0f
+                DistrictType.INDUSTRIAL -> 18.0f
+                else -> 15.0f
+            }
+            val splitX = innerLeft + innerW * (0.44f + rand01(bx, by, 7) * 0.12f)
+            val splitY = innerTop + innerH * (0.44f + rand01(bx, by, 8) * 0.12f)
+
+            val slots = listOf(
+                floatArrayOf(innerLeft, innerTop, splitX - alleyGap * 0.5f, splitY - alleyGap * 0.5f),
+                floatArrayOf(splitX + alleyGap * 0.5f, innerTop, innerRight, splitY - alleyGap * 0.5f),
+                floatArrayOf(innerLeft, splitY + alleyGap * 0.5f, splitX - alleyGap * 0.5f, innerBottom),
+                floatArrayOf(splitX + alleyGap * 0.5f, splitY + alleyGap * 0.5f, innerRight, innerBottom)
+            )
+
+            // Leave 1 or 2 quadrants open as scenic courtyards so the city feels open and breathable
+            val skipSlotA = (abs(bx * 3 + by * 5) % 4)
+            val skipSlotB = if (rand01(bx, by, 39) > 0.45f) ((skipSlotA + 2) % 4) else -1
+
+            for (i in slots.indices) {
+                if (i == skipSlotA || i == skipSlotB) continue
+                val s = slots[i]
+                val pad = 2.8f + rand01(bx, by, 20 + i) * 3.8f
+                val bLeft = s[0] + pad
+                val bTop = s[1] + pad
+                val bRight = s[2] - pad
+                val bBottom = s[3] - pad
+                if (bRight - bLeft > 12f && bBottom - bTop > 12f) {
+                    buildings.add(
+                        createBuilding(
+                            left = bLeft,
+                            top = bTop,
+                            right = bRight,
+                            bottom = bBottom,
+                            district = district,
+                            seed = hashCoords(bx, by, 100 + i)
                         )
                     )
                 }
             }
-        } else if (isDriftPlaza) {
-            // Open tarmac drift arena with 1 small service pavilion in a corner
-            buildings.add(
-                createBuilding(
-                    left = innerLeft + 2f,
-                    top = innerTop + 2f,
-                    right = innerLeft + 22f,
-                    bottom = innerTop + 18f,
-                    district = district,
-                    bx = bx,
-                    by = by,
-                    slot = 0
-                )
-            )
-        } else {
-            // Subdivide block into a 2x2 grid of crisp architectural footprints with alleyways
-            val alley = when (district) {
-                DistrictType.DOWNTOWN -> 7.5f
-                DistrictType.INDUSTRIAL -> 9.0f
-                else -> 6.0f
-            }
-            val splitX = innerLeft + innerW * (0.44f + rand01(bx, by, 10) * 0.12f)
-            val splitY = innerTop + innerH * (0.44f + rand01(bx, by, 11) * 0.12f)
 
-            val quads = listOf(
-                floatArrayOf(innerLeft, innerTop, splitX - alley * 0.5f, splitY - alley * 0.5f),
-                floatArrayOf(splitX + alley * 0.5f, innerTop, innerRight, splitY - alley * 0.5f),
-                floatArrayOf(innerLeft, splitY + alley * 0.5f, splitX - alley * 0.5f, innerBottom),
-                floatArrayOf(splitX + alley * 0.5f, splitY + alley * 0.5f, innerRight, innerBottom)
-            )
-
-            for (i in quads.indices) {
-                val q = quads[i]
-                // Occasionally leave a courtyard with trees
-                if (i == 3 && rand01(bx, by, 40 + i) > 0.78f && district != DistrictType.DOWNTOWN) {
-                    trees.add(ParkTree((q[0] + q[2]) * 0.5f, (q[1] + q[3]) * 0.5f, 4.2f, 8f, 0))
-                    continue
+            // Ornamental trees along open courtyards
+            for (i in 0 until 5) {
+                val tx = innerLeft + 5f + rand01(bx, by, 70 + i) * (innerW - 10f)
+                val ty = innerTop + 5f + rand01(bx, by, 80 + i) * (innerH - 10f)
+                val overlapsBuilding = buildings.any { b ->
+                    tx > b.left - 3.5f && tx < b.right + 3.5f && ty > b.top - 3.5f && ty < b.bottom + 3.5f
                 }
-                val inset = rand01(bx, by, 50 + i) * 3.5f
-                val l = q[0] + inset
-                val t = q[1] + inset
-                val r = q[2] - inset
-                val b = q[3] - inset
-                if (r - l > 12f && b - t > 12f) {
-                    buildings.add(createBuilding(l, t, r, b, district, bx, by, i + 1))
+                if (!overlapsBuilding) {
+                    trees.add(TreeProp(tx, ty, 2.8f, 7.5f, i % 3))
                 }
-            }
-
-            // Boulevard sidewalk trees
-            if (district == DistrictType.MIDTOWN || district == DistrictType.PARK_WATERFRONT) {
-                trees.add(ParkTree(blockLeft + 2.4f, (blockTop + blockBottom) * 0.5f, 2.7f, 6.5f, 1))
-                trees.add(ParkTree(blockRight - 2.4f, (blockTop + blockBottom) * 0.5f, 2.7f, 6.5f, 2))
             }
         }
 
@@ -408,8 +612,10 @@ class CityWorld {
             isDriftPlaza = isDriftPlaza,
             buildings = buildings,
             trees = trees,
+            lamps = lamps,
             waterPool = waterPool,
-            lamps = lamps
+            stuntRamps = stuntRamps,
+            highwayArches = highwayArches
         )
     }
 
@@ -419,64 +625,65 @@ class CityWorld {
         right: Float,
         bottom: Float,
         district: DistrictType,
-        bx: Int,
-        by: Int,
-        slot: Int
+        seed: Int
     ): Building {
-        val hRand = rand01(bx, by, 400 + slot * 13)
-        val cRand = abs(hash(bx, by, 500 + slot * 17))
+        val hRand = ((seed ushr 3) and 0xFF) / 255f
+        val cRand = ((seed ushr 11) and 0xFF)
+
         val height = when (district) {
-            DistrictType.DOWNTOWN -> 32f + hRand * 44f
-            DistrictType.MIDTOWN -> 16f + hRand * 18f
-            DistrictType.PARK_WATERFRONT -> 14f + hRand * 16f
-            DistrictType.INDUSTRIAL -> 10f + hRand * 12f
+            DistrictType.DOWNTOWN -> 36f + hRand * 48f
+            DistrictType.HIGHWAY -> 26f + hRand * 32f
+            DistrictType.MIDTOWN -> 18f + hRand * 20f
+            DistrictType.PARK_WATERFRONT -> 15f + hRand * 18f
+            DistrictType.INDUSTRIAL -> 11f + hRand * 13f
         }
 
         val palette = when (district) {
-            DistrictType.DOWNTOWN -> listOf(
-                Triple(Color(0xFF1E293B), Color(0xFF2B3A52), Color(0xFF38BDF8)),
-                Triple(Color(0xFF1B2434), Color(0xFF283548), Color(0xFF60A5FA)),
-                Triple(Color(0xFF263042), Color(0xFF35435A), Color(0xFF22D3EE)),
-                Triple(Color(0xFF1F2735), Color(0xFF2E384B), Color(0xFF818CF8))
+            DistrictType.DOWNTOWN, DistrictType.HIGHWAY -> listOf(
+                Triple(Color(0xFF1E293B), Color(0xFF334155), Color(0xFF38BDF8)),
+                Triple(Color(0xFF172554), Color(0xFF1E3A8A), Color(0xFF60A5FA)),
+                Triple(Color(0xFF0F172A), Color(0xFF1E293B), Color(0xFF2DD4BF)),
+                Triple(Color(0xFF27272A), Color(0xFF3F3F46), Color(0xFFFBBF24))
             )
             DistrictType.MIDTOWN -> listOf(
-                Triple(Color(0xFF473732), Color(0xFF5C4740), Color(0xFFFBBF24)),
-                Triple(Color(0xFF3E3B39), Color(0xFF54504D), Color(0xFFFDE68A)),
-                Triple(Color(0xFF4A3D35), Color(0xFF615147), Color(0xFFFDBA74)),
-                Triple(Color(0xFF363E4A), Color(0xFF495363), Color(0xFFFCD34D))
+                Triple(Color(0xFF44403C), Color(0xFF57534E), Color(0xFFFDE68A)),
+                Triple(Color(0xFF451A03), Color(0xFF78350F), Color(0xFFFED7AA)),
+                Triple(Color(0xFF334155), Color(0xFF475569), Color(0xFFBAE6FD)),
+                Triple(Color(0xFF3F3F46), Color(0xFF52525B), Color(0xFFFef08A))
             )
             DistrictType.PARK_WATERFRONT -> listOf(
-                Triple(Color(0xFF334155), Color(0xFF475569), Color(0xFF7DD3FC)),
-                Triple(Color(0xFF3D4852), Color(0xFF556370), Color(0xFFFDE68A))
+                Triple(Color(0xFF1E3A5F), Color(0xFF2D5380), Color(0xFF7DD3FC)),
+                Triple(Color(0xFF134E4A), Color(0xFF115E59), Color(0xFF5EEAD4)),
+                Triple(Color(0xFF334155), Color(0xFF64748B), Color(0xFFE0F2FE))
             )
             DistrictType.INDUSTRIAL -> listOf(
-                Triple(Color(0xFF2E333B), Color(0xFF3F4652), Color(0xFFFB923C)),
-                Triple(Color(0xFF3A3532), Color(0xFF4E4742), Color(0xFFFBBF24)),
-                Triple(Color(0xFF2A363B), Color(0xFF3B4B52), Color(0xFF38BDF8))
+                Triple(Color(0xFF27272A), Color(0xFF3F3F46), Color(0xFFFCA5A5)),
+                Triple(Color(0xFF292524), Color(0xFF44403C), Color(0xFFFDBA74)),
+                Triple(Color(0xFF1E293B), Color(0xFF334155), Color(0xFF94A3B8))
             )
         }
-        val colors = palette[cRand % palette.size]
 
-        val neonAccent = if (district == DistrictType.DOWNTOWN && height > 48f) {
-            when (cRand % 4) {
-                0 -> Color(0xFF00E5FF)
-                1 -> Color(0xFFFF6B2B)
-                2 -> Color(0xFF38BDF8)
-                else -> Color(0xFFA855F7)
-            }
+        val (baseCol, roofCol, winTint) = palette[cRand % palette.size]
+        val neonPalette = listOf(
+            Color(0xFF00E5FF),
+            Color(0xFFFF6B2B),
+            Color(0xFF10B981),
+            Color(0xFFA855F7)
+        )
+        val neonAccent = if ((district == DistrictType.DOWNTOWN || district == DistrictType.HIGHWAY) && height > 34f) {
+            neonPalette[(seed ushr 5) % neonPalette.size]
         } else null
 
         val roofStyle = when {
             district == DistrictType.INDUSTRIAL -> RoofStyle.WAREHOUSE_RIBBED
-            district == DistrictType.DOWNTOWN && height > 58f && (cRand % 3 == 0) -> RoofStyle.HELIPAD
+            (district == DistrictType.DOWNTOWN || district == DistrictType.HIGHWAY) && height > 46f && (cRand % 2 == 0) -> RoofStyle.HELIPAD
             neonAccent != null -> RoofStyle.NEON_CROWN
-            cRand % 3 == 0 -> RoofStyle.GLASS_SKYLIGHT
+            cRand % 4 == 0 -> RoofStyle.GLASS_SKYLIGHT
             else -> RoofStyle.FLAT_HVAC
         }
 
-        val w = right - left
-        val cols = max(3, (w / 5.5f).toInt().coerceAtMost(8))
-        val rows = max(2, (height / 7.0f).toInt().coerceAtMost(10))
+        val cols = ((right - left) / 4.2f).toInt().coerceIn(3, 9)
+        val rows = ((bottom - top) / 4.2f).toInt().coerceIn(3, 9)
 
         return Building(
             left = left,
@@ -484,14 +691,25 @@ class CityWorld {
             right = right,
             bottom = bottom,
             heightMeters = height,
-            baseColor = colors.first,
-            roofColor = colors.second,
-            windowTint = colors.third,
+            baseColor = baseCol,
+            roofColor = roofCol,
+            windowTint = winTint,
             neonAccent = neonAccent,
             roofStyle = roofStyle,
-            windowCols = cols,
             windowRows = rows,
-            litSeed = hash(bx, by, 700 + slot)
+            windowCols = cols,
+            litSeed = seed
         )
+    }
+
+    private fun hashCoords(bx: Int, by: Int, salt: Int): Int {
+        var h = bx * 374761393 + by * 668265263 + salt * 1442695041
+        h = (h xor (h ushr 13)) * 1274126177
+        return h xor (h ushr 16)
+    }
+
+    private fun rand01(bx: Int, by: Int, salt: Int): Float {
+        val h = hashCoords(bx, by, salt) and 0x7FFFFFFF
+        return (h % 10000) / 10000f
     }
 }

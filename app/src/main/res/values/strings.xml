@@ -57,6 +57,7 @@
     <string name="district_midtown">Старый город</string>
     <string name="district_park">Парк у воды</string>
     <string name="district_industrial">Промзона</string>
+    <string name="district_highway">Автомагистраль</string>
     <string name="map_hint">Нажмите на карту для GPS-метки или телепортации</string>
     <string name="cd_hero_banner">Ночной город MetroDrive</string>
     <string name="cd_headlights">Фары</string>
