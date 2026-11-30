@@ -92,9 +92,13 @@ fun DrivingHudOverlay(
     var nitroHeld by remember { mutableStateOf(false) }
     var flyThrusterHeld by remember { mutableStateOf(false) }
     var wheelSteer by remember { mutableFloatStateOf(0f) }
+    var stickX by remember { mutableFloatStateOf(0f) }
+    var stickY by remember { mutableFloatStateOf(0f) }
+    var stickSpin by remember { mutableFloatStateOf(0f) }
 
     fun pushInputs() {
         val steerVal = when (uiState.steeringMode) {
+            SteeringMode.STICK -> stickX
             SteeringMode.BUTTONS -> (if (rightHeld) 1f else 0f) - (if (leftHeld) 1f else 0f)
             SteeringMode.WHEEL -> wheelSteer
             SteeringMode.TILT -> viewModel.currentInputs.steer
@@ -103,6 +107,8 @@ fun DrivingHudOverlay(
             throttle = if (gasHeld) 1f else 0f,
             brake = if (brakeHeld) 1f else 0f,
             steer = steerVal,
+            stickY = if (uiState.steeringMode == SteeringMode.STICK) stickY else 0f,
+            stickSpin = if (uiState.steeringMode == SteeringMode.STICK) stickSpin else 0f,
             handbrake = handbrakeHeld,
             nitro = nitroHeld,
             flyThruster = flyThrusterHeld && uiState.selectedCar.hasFlightThrusters
@@ -277,6 +283,17 @@ fun DrivingHudOverlay(
                 )
 
                 when (uiState.steeringMode) {
+                    SteeringMode.STICK -> {
+                        VirtualThumbStick(
+                            sizeDp = 136.dp,
+                            onStickChanged = { sx, sy, spin ->
+                                stickX = sx
+                                stickY = sy
+                                stickSpin = spin
+                                pushInputs()
+                            }
+                        )
+                    }
                     SteeringMode.BUTTONS -> {
                         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                             HoldableControlPad(

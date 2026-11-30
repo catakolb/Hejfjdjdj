@@ -124,6 +124,12 @@ fun SettingsOverlay(
                 OptionSection(title = stringResource(R.string.settings_steering)) {
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         ChoicePill(
+                            text = stringResource(R.string.steering_stick),
+                            selected = uiState.steeringMode == SteeringMode.STICK,
+                            tag = "steer_mode_stick",
+                            onClick = { onSteeringMode(SteeringMode.STICK) }
+                        )
+                        ChoicePill(
                             text = stringResource(R.string.steering_buttons),
                             selected = uiState.steeringMode == SteeringMode.BUTTONS,
                             tag = "steer_mode_buttons",

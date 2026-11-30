@@ -14,6 +14,8 @@ data class DrivingInputs(
     val throttle: Float = 0f,       // 0..1
     val brake: Float = 0f,          // 0..1
     val steer: Float = 0f,          // -1 (left) .. +1 (right)
+    val stickY: Float = 0f,         // -1 (backward/down) .. +1 (forward/up)
+    val stickSpin: Float = 0f,      // circular stick rotation velocity (rad/s)
     val handbrake: Boolean = false,
     val nitro: Boolean = false,
     val flyThruster: Boolean = false
@@ -61,8 +63,10 @@ class DrivingPhysics {
     var angularVel: Float = 0f
     var steerVisualAngle: Float = 0f      // front wheel angle for renderer
     var wheelSpinRad: Float = 0f          // cumulative 3D wheel rotation
-    var bodyPitchRad: Float = 0f          // nose squat on accel / dive on brake / climb tilt
-    var bodyRollRad: Float = 0f           // body lean during cornering & drift
+    var bodyPitchRad: Float = 0f          // nose squat on accel / dive on brake / climb tilt / front flip
+    var bodyRollRad: Float = 0f           // body lean during cornering & drift / barrel roll
+    private var airPitchVel: Float = 0f
+    private var airRollVel: Float = 0f
 
     var speedMs: Float = 0f
     var forwardSpeedMs: Float = 0f
@@ -119,6 +123,10 @@ class DrivingPhysics {
         speedKmh = 0f
         rpm = 900f
         gear = 0
+        bodyPitchRad = 0f
+        bodyRollRad = 0f
+        airPitchVel = 0f
+        airRollVel = 0f
         thrusterGas = 1f
         isFlightThrusterActive = false
         isThrusterRecharging = false
@@ -266,17 +274,20 @@ class DrivingPhysics {
             vFwd += (maxFwdMs - vFwd) * min(1f, dt * 4f)
         }
 
-        // Steering & angular velocity (ground tires OR SpaceX cold-gas attitude thrusters mid-air!)
+        // Steering & angular velocity (ground tires OR SpaceX cold-gas attitude thrusters + circular stick spin mid-air!)
         val absSpeed = abs(vFwd)
         val steerEffectiveness = when {
-            isAirborne && car.hasFlightThrusters -> 0.85f
+            isAirborne && car.hasFlightThrusters -> 0.90f
             absSpeed < 0.3f -> 0f
             absSpeed < 8f -> absSpeed / 8f
             else -> (1f / (1f + (absSpeed - 8f) * 0.0115f)).coerceAtLeast(0.42f)
         }
         val reverseDir = if (vFwd >= -0.2f || isAirborne) 1f else -1f
         val driftTurnBoost = if (inputs.handbrake && absSpeed > 8f && !isAirborne) 1.38f else 1.0f
-        val targetAngVel = inputs.steer * car.turnRate * steerEffectiveness * driftTurnBoost * reverseDir
+        val airCircleSpin = if (isAirborne && car.hasFlightThrusters) {
+            (inputs.stickSpin * 1.15f).coerceIn(-8.5f, 8.5f)
+        } else 0f
+        val targetAngVel = inputs.steer * car.turnRate * steerEffectiveness * driftTurnBoost * reverseDir + airCircleSpin
         angularVel += (targetAngVel - angularVel) * min(1f, dt * 11f)
         heading = normalizeAngle(heading + angularVel * dt)
 
@@ -364,23 +375,53 @@ class DrivingPhysics {
         speedMs = sqrt(vx * vx + vy * vy)
         speedKmh = speedMs * 3.6f
 
-        // 3D wheel rolling spin & realistic suspension pitch/roll weight transfer + flight climb angle
+        // 3D wheel rolling spin & realistic suspension pitch/roll weight transfer + SpaceX 3D aerial stunts!
         if (altitudeMeters <= floorH + 0.15f) {
             wheelSpinRad = (wheelSpinRad + (forwardSpeedMs / 0.38f) * dt) % (2.0 * PI).toFloat()
         } else {
             wheelSpinRad = (wheelSpinRad + (forwardSpeedMs / 0.90f) * dt) % (2.0 * PI).toFloat()
         }
-        val targetPitch = when {
-            altitudeMeters > floorH + 0.25f -> (verticalVelMs * 0.022f).coerceIn(-0.22f, 0.24f)
-            isBraking && forwardSpeedMs > 2f -> -0.048f
-            isNitroActive -> 0.042f
-            inputs.throttle > 0.2f && forwardSpeedMs > 0f -> 0.024f * inputs.throttle
-            else -> 0f
+
+        val airborneStunt = altitudeMeters > floorH + 0.45f && car.hasFlightThrusters
+        if (airborneStunt) {
+            // Stick Left/Right -> 360° Barrel Roll (бочка влево/вправо)!
+            if (abs(inputs.steer) > 0.18f) {
+                val targetRollRate = inputs.steer * 6.8f
+                airRollVel += (targetRollRate - airRollVel) * min(1f, dt * 10f)
+                bodyRollRad = normalizeAngle(bodyRollRad + airRollVel * dt)
+            } else {
+                airRollVel *= (1f - min(1f, dt * 7f))
+                bodyRollRad = normalizeAngle(bodyRollRad)
+                bodyRollRad += (0f - bodyRollRad) * min(1f, dt * 5.5f)
+            }
+
+            // Stick Forward/Back -> 360° Front Flip / Backflip (сальто вперёд/назад)!
+            if (abs(inputs.stickY) > 0.18f) {
+                val targetPitchRate = -inputs.stickY * 6.4f
+                airPitchVel += (targetPitchRate - airPitchVel) * min(1f, dt * 10f)
+                bodyPitchRad = normalizeAngle(bodyPitchRad + airPitchVel * dt)
+            } else {
+                airPitchVel *= (1f - min(1f, dt * 7f))
+                bodyPitchRad = normalizeAngle(bodyPitchRad)
+                val targetClimbTilt = (verticalVelMs * 0.022f).coerceIn(-0.22f, 0.24f)
+                bodyPitchRad += (targetClimbTilt - bodyPitchRad) * min(1f, dt * 5.5f)
+            }
+        } else {
+            airPitchVel = 0f
+            airRollVel = 0f
+            bodyPitchRad = normalizeAngle(bodyPitchRad)
+            bodyRollRad = normalizeAngle(bodyRollRad)
+            val targetPitch = when {
+                isBraking && forwardSpeedMs > 2f -> -0.048f
+                isNitroActive -> 0.042f
+                inputs.throttle > 0.2f && forwardSpeedMs > 0f -> 0.024f * inputs.throttle
+                else -> 0f
+            }
+            val targetRoll = (-angularVel * (speedMs / 35f).coerceIn(0f, 1.3f) * 0.036f - (lateralSpeedMs * 0.0045f))
+                .coerceIn(-0.11f, 0.11f)
+            bodyPitchRad += (targetPitch - bodyPitchRad) * min(1f, dt * 9.5f)
+            bodyRollRad += (targetRoll - bodyRollRad) * min(1f, dt * 9.5f)
         }
-        val targetRoll = (-angularVel * (speedMs / 35f).coerceIn(0f, 1.3f) * 0.036f - (lateralSpeedMs * 0.0045f))
-            .coerceIn(-0.11f, 0.11f)
-        bodyPitchRad += (targetPitch - bodyPitchRad) * min(1f, dt * 8.5f)
-        bodyRollRad += (targetRoll - bodyRollRad) * min(1f, dt * 8.5f)
 
         updateGearboxAndRpm(car, inputs.throttle, dt)
         updateDriftAndEffects(dt, car, newCos, newSin, inPark, inputs.handbrake, altitudeMeters > floorH + 0.2f)

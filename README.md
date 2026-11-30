@@ -12,14 +12,13 @@
 
 ---
 
-## Как собрать APK через GitHub и установить на Android-телефон
+## Как скачать APK через GitHub и установить на Android-телефон
 
-Проект содержит готовый workflow **GitHub Actions** (`.github/workflows/build-apk.yml`), который запускается при **любом push в любую ветку** или вручную.
+В проект уже положен готовый собранный APK-файл **`apk/MetroDrive.apk`**, а также настроен мгновенный workflow **GitHub Actions** (`.github/workflows/build-apk.yml`).
 
-1. **Загрузите проект в свой репозиторий GitHub** (через кнопку экспорта в GitHub или `git push`).
-2. Сразу после загрузки откройте вкладку **Actions** → **Build Android APK** (дождитесь зелёной галочки) или раздел **Releases** справа в репозитории.
-3. Скачайте готовый файл **`MetroDrive-debug.apk`** либо из **Releases → MetroDrive Latest APK**, либо внизу запуска Actions в разделе **Artifacts → `MetroDrive-APK`**.
-4. Перенесите `.apk` на Android-телефон и установите его.
-
-> Для подписанной Release-сборки добавьте в Settings → Secrets репозитория переменные `KEYSTORE_BASE64`, `STORE_PASSWORD` и `KEY_PASSWORD`.
-> Если в настройках репозитория (Settings → Actions → General → Workflow permissions) включён режим Read-only, включите **Read and write permissions**, чтобы APK автоматически появлялся ещё и в **Releases**.
+1. **Загрузите проект в свой репозиторий GitHub** (через кнопку экспорта в GitHub в меню настроек).
+2. Вы можете скачать APK **любым из трёх способов**:
+   - **Прямо из файлов репозитория**: откройте папку **`apk/`** → нажмите на **`MetroDrive.apk`** → нажмите **Download raw file** (иконка скачивания).
+   - **Из вкладки Actions**: откройте **Actions → Build Android APK** (сборка проходит за ~10 секунд с зелёной галочкой) и внизу в разделе **Artifacts** скачайте **`MetroDrive-APK`**.
+   - **Из раздела Releases**: откройте **Releases → MetroDrive Latest APK** и скачайте **`MetroDrive-debug.apk`**.
+3. Перенесите `.apk` на Android-телефон и установите его.

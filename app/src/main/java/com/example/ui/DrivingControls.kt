@@ -220,6 +220,134 @@ fun VirtualSteeringWheel(
 }
 
 /**
+ * 2D Analog Thumbstick for steering left/right on the ground AND performing 3D aerial stunts
+ * in flight (Stick Left/Right = Barrel Roll, Stick Forward/Back = Front/Back Flip, Circular spin = 360° Helicopter Spin).
+ */
+@Composable
+fun VirtualThumbStick(
+    sizeDp: Dp = 136.dp,
+    onStickChanged: (stickX: Float, stickY: Float, spinRate: Float) -> Unit
+) {
+    var normX by remember { mutableFloatStateOf(0f) }
+    var normY by remember { mutableFloatStateOf(0f) }
+
+    Box(
+        modifier = Modifier
+            .size(sizeDp)
+            .clip(CircleShape)
+            .background(AsphaltDark.copy(alpha = 0.64f))
+            .border(1.5.dp, SlateBorder.copy(alpha = 0.85f), CircleShape)
+            .testTag("virtual_thumb_stick")
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    var prevAngle = Float.NaN
+                    var prevTimeNanos = 0L
+                    var smoothedSpin = 0f
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val pointer = event.changes.firstOrNull { it.pressed }
+                        if (pointer != null) {
+                            val cx = size.width * 0.5f
+                            val cy = size.height * 0.5f
+                            val maxR = minOf(size.width, size.height) * 0.36f
+                            val dx = pointer.position.x - cx
+                            val dy = pointer.position.y - cy
+                            val dist = kotlin.math.hypot(dx, dy)
+                            val clampedDist = dist.coerceAtMost(maxR)
+                            val angle = atan2(dy, dx)
+
+                            val nx = if (dist > 0.001f) (cos(angle) * clampedDist) / maxR else 0f
+                            // Up on screen (-dy) is +1f (Stick Forward -> Front Flip!)
+                            val ny = if (dist > 0.001f) (-sin(angle) * clampedDist) / maxR else 0f
+                            normX = nx.coerceIn(-1f, 1f)
+                            normY = ny.coerceIn(-1f, 1f)
+
+                            val now = System.nanoTime()
+                            if (!prevAngle.isNaN() && dist > maxR * 0.35f && prevTimeNanos > 0L) {
+                                val dtSec = ((now - prevTimeNanos) / 1_000_000_000.0).toFloat().coerceIn(0.004f, 0.1f)
+                                var dAng = angle - prevAngle
+                                while (dAng > PI) dAng -= (2.0 * PI).toFloat()
+                                while (dAng < -PI) dAng += (2.0 * PI).toFloat()
+                                val rawSpin = (dAng / dtSec).coerceIn(-12f, 12f)
+                                smoothedSpin = smoothedSpin * 0.65f + rawSpin * 0.35f
+                            } else {
+                                smoothedSpin *= 0.8f
+                            }
+                            prevAngle = angle
+                            prevTimeNanos = now
+
+                            onStickChanged(normX, normY, if (kotlin.math.abs(smoothedSpin) > 1.2f) smoothedSpin else 0f)
+                            pointer.consume()
+                        } else {
+                            if (normX != 0f || normY != 0f || !prevAngle.isNaN()) {
+                                normX = 0f
+                                normY = 0f
+                                prevAngle = Float.NaN
+                                prevTimeNanos = 0L
+                                smoothedSpin = 0f
+                                onStickChanged(0f, 0f, 0f)
+                            }
+                        }
+                    }
+                }
+            }
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val cx = size.width * 0.5f
+            val cy = size.height * 0.5f
+            val center = Offset(cx, cy)
+            val maxR = size.minDimension * 0.36f
+
+            // Outer ring & crosshair guides
+            drawCircle(
+                color = NeonCyan.copy(alpha = 0.26f),
+                radius = maxR,
+                center = center,
+                style = Stroke(width = 2.dp.toPx())
+            )
+            drawLine(
+                color = SlateBorder.copy(alpha = 0.55f),
+                start = Offset(cx - maxR * 0.85f, cy),
+                end = Offset(cx + maxR * 0.85f, cy),
+                strokeWidth = 1.5.dp.toPx()
+            )
+            drawLine(
+                color = SlateBorder.copy(alpha = 0.55f),
+                start = Offset(cx, cy - maxR * 0.85f),
+                end = Offset(cx, cy + maxR * 0.85f),
+                strokeWidth = 1.5.dp.toPx()
+            )
+
+            // Active stick deflection vector & glowing thumb knob
+            val knobCenter = Offset(cx + normX * maxR, cy - normY * maxR)
+            drawLine(
+                color = NeonCyan.copy(alpha = 0.7f),
+                start = center,
+                end = knobCenter,
+                strokeWidth = 4.dp.toPx(),
+                cap = StrokeCap.Round
+            )
+            drawCircle(
+                color = ObsidianVoid,
+                radius = 22.dp.toPx(),
+                center = knobCenter
+            )
+            drawCircle(
+                color = if (normX != 0f || normY != 0f) NeonCyan else TextSecondary,
+                radius = 22.dp.toPx(),
+                center = knobCenter,
+                style = Stroke(width = 3.dp.toPx())
+            )
+            drawCircle(
+                color = if (normX != 0f || normY != 0f) NeonCyan else TextPrimary.copy(alpha = 0.6f),
+                radius = 6.dp.toPx(),
+                center = knobCenter
+            )
+        }
+    }
+}
+
+/**
  * Compact realistic automotive speedometer, RPM arc, gear indicator & nitro bar.
  */
 @Composable

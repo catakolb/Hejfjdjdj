@@ -20,7 +20,7 @@ private val Context.driveDataStore: DataStore<Preferences> by preferencesDataSto
 data class DrivePreferences(
     val selectedCarId: String = "apex_gtr",
     val paintIndex: Int = 6,
-    val steeringMode: SteeringMode = SteeringMode.BUTTONS,
+    val steeringMode: SteeringMode = SteeringMode.STICK,
     val cameraMode: CameraMode = CameraMode.DYNAMIC,
     val soundEnabled: Boolean = true,
     val hapticsEnabled: Boolean = true,
@@ -51,7 +51,7 @@ class DrivePreferencesRepository(private val context: Context) {
             paintIndex = prefs[Keys.PAINT_INDEX] ?: 6,
             steeringMode = prefs[Keys.STEERING_MODE]?.let {
                 runCatching { SteeringMode.valueOf(it) }.getOrNull()
-            } ?: SteeringMode.BUTTONS,
+            } ?: SteeringMode.STICK,
             cameraMode = prefs[Keys.CAMERA_MODE]?.let {
                 runCatching { CameraMode.valueOf(it) }.getOrNull()
             } ?: CameraMode.DYNAMIC,

@@ -38,6 +38,7 @@
     <string name="settings_audio">Звук двигателя</string>
     <string name="settings_haptics">Вибрация</string>
     <string name="settings_traffic">Плотность трафика</string>
+    <string name="steering_stick">Стик 3D</string>
     <string name="steering_buttons">Кнопки</string>
     <string name="steering_wheel">Руль</string>
     <string name="steering_tilt">Гироскоп</string>

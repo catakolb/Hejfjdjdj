@@ -17,6 +17,7 @@ enum class ActiveOverlay {
 }
 
 enum class SteeringMode {
+    STICK,
     BUTTONS,
     WHEEL,
     TILT
@@ -85,7 +86,7 @@ data class GameUiState(
     val hasStartedSession: Boolean = false,
     val selectedCar: CarSpec = CarCatalog.cars.first(),
     val paintIndex: Int = 6,
-    val steeringMode: SteeringMode = SteeringMode.BUTTONS,
+    val steeringMode: SteeringMode = SteeringMode.STICK,
     val cameraMode: CameraMode = CameraMode.DYNAMIC,
     val timePreset: TimePreset = TimePreset.AUTO,
     val weatherMode: WeatherMode = WeatherMode.CLEAR,

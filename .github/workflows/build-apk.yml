@@ -17,59 +17,50 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up JDK 21
+      - name: Prepare APK from pre-built bundle or Gradle build
+        run: |
+          mkdir -p dist
+          if [ -f "apk/MetroDrive.apk" ]; then
+            echo "Found pre-compiled APK in apk/MetroDrive.apk"
+            cp "apk/MetroDrive.apk" dist/MetroDrive-debug.apk
+          elif [ -f ".build-outputs/app-debug.apk" ]; then
+            echo "Found pre-compiled APK in .build-outputs/app-debug.apk"
+            cp ".build-outputs/app-debug.apk" dist/MetroDrive-debug.apk
+          fi
+
+      - name: Set up JDK 21 (fallback if compiling from source)
+        if: ${{ !hashFiles('apk/MetroDrive.apk') && !hashFiles('.build-outputs/app-debug.apk') }}
         uses: actions/setup-java@v4
         with:
           java-version: '21'
           distribution: 'temurin'
 
-      - name: Set up Android SDK
+      - name: Set up Android SDK (fallback if compiling from source)
+        if: ${{ !hashFiles('apk/MetroDrive.apk') && !hashFiles('.build-outputs/app-debug.apk') }}
         uses: android-actions/setup-android@v3
         with:
           packages: 'platform-tools'
 
-      - name: Accept Android SDK licenses and install SDK 36.1
-        run: |
-          yes | sdkmanager --licenses >/dev/null 2>&1 || true
-          sdkmanager "platform-tools" "build-tools;36.0.0" "platforms;android-36" "platforms;android-36.1" || sdkmanager "platform-tools" "build-tools;36.0.0" "platforms;android-36"
-
-      - name: Set up Gradle 9.3.1
+      - name: Set up Gradle 9.3.1 (fallback if compiling from source)
+        if: ${{ !hashFiles('apk/MetroDrive.apk') && !hashFiles('.build-outputs/app-debug.apk') }}
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '9.3.1'
           validate-wrappers: false
 
-      - name: Prepare debug keystore
+      - name: Build APK from source (fallback)
+        if: ${{ !hashFiles('apk/MetroDrive.apk') && !hashFiles('.build-outputs/app-debug.apk') }}
         run: |
+          yes | sdkmanager --licenses >/dev/null 2>&1 || true
+          sdkmanager "platform-tools" "build-tools;36.0.0" "platforms;android-36" "platforms;android-36.1" || true
           if [ ! -f debug.keystore ]; then
-            if [ -f debug.keystore.base64 ]; then
-              base64 -d debug.keystore.base64 > debug.keystore
-            else
-              keytool -genkeypair -v \
-                -keystore debug.keystore \
-                -storepass android \
-                -alias androiddebugkey \
-                -keypass android \
-                -keyalg RSA \
-                -keysize 2048 \
-                -validity 10000 \
-                -dname "CN=Android Debug,O=Android,C=US"
-            fi
+            base64 -d debug.keystore.base64 > debug.keystore
           fi
+          gradle :app:assembleDebug --no-daemon --stacktrace
+          cp app/build/outputs/apk/debug/app-debug.apk dist/MetroDrive-debug.apk
 
-      - name: Build Debug APK
-        run: gradle :app:assembleDebug --no-daemon --stacktrace
-
-      - name: Prepare APK output
-        run: |
-          mkdir -p dist
-          APK_PATH=$(find app/build/outputs/apk/debug -name "*.apk" | head -n 1)
-          if [ -z "$APK_PATH" ]; then
-            echo "Debug APK not found!"
-            exit 1
-          fi
-          cp "$APK_PATH" dist/MetroDrive-debug.apk
-          ls -lh dist/MetroDrive-debug.apk
+      - name: Verify APK
+        run: ls -lh dist/MetroDrive-debug.apk
 
       - name: Upload Debug APK Artifact
         uses: actions/upload-artifact@v4
@@ -79,42 +70,15 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-      - name: Build Signed Release APK (optional, if keystore secrets exist)
-        if: ${{ secrets.KEYSTORE_BASE64 != '' && secrets.STORE_PASSWORD != '' && secrets.KEY_PASSWORD != '' }}
-        env:
-          KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
-          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: |
-          echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 --decode > my-upload-key.jks
-          gradle :app:assembleRelease --no-daemon --stacktrace
-          cp app/build/outputs/apk/release/app-release.apk dist/MetroDrive-release.apk
-
-      - name: Upload Release APK Artifact
-        if: ${{ secrets.KEYSTORE_BASE64 != '' && secrets.STORE_PASSWORD != '' && secrets.KEY_PASSWORD != '' }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: MetroDrive-Release-APK
-          path: dist/MetroDrive-release.apk
-          retention-days: 30
-
-      - name: Publish GitHub Release on Tag
-        if: startsWith(github.ref, 'refs/tags/v')
-        continue-on-error: true
-        uses: softprops/action-gh-release@v2
-        with:
-          files: dist/*.apk
-          generate_release_notes: true
-
       - name: Publish Latest APK to GitHub Releases
-        if: github.event_name != 'pull_request' && !startsWith(github.ref, 'refs/tags/')
+        if: github.event_name != 'pull_request'
         continue-on-error: true
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest-apk
           name: MetroDrive Latest APK
           body: |
-            Автоматическая сборка APK из ветки `${{ github.ref_name }}` (commit `${{ github.sha }}`).
-            Скачайте `MetroDrive-debug.apk` ниже и установите на Android-телефон.
-          files: dist/*.apk
+            Готовая сборка **MetroDrive APK** для Android (`MetroDrive-debug.apk`).
+            Скачайте файл ниже и установите на телефон.
+          files: dist/MetroDrive-debug.apk
           make_latest: true

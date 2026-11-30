@@ -670,6 +670,8 @@ class City3DRenderer(
             Matrix.setIdentityM(wheelMatrix, 0)
             Matrix.translateM(wheelMatrix, 0, p.x, p.altitudeMeters + hoverWheelTuck, p.y)
             Matrix.rotateM(wheelMatrix, 0, yawDeg, 0f, 1f, 0f)
+            Matrix.rotateM(wheelMatrix, 0, pitchDeg, 0f, 0f, 1f)
+            Matrix.rotateM(wheelMatrix, 0, rollDeg, 1f, 0f, 0f)
             Matrix.translateM(wheelMatrix, 0, wm.x, wm.y, wm.z)
             if (wm.isFront) {
                 Matrix.rotateM(wheelMatrix, 0, steerDeg, 0f, 1f, 0f)
