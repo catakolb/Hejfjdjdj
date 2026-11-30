@@ -1,0 +1,6 @@
+{
+  "name": "MetroDrive",
+  "description": "Реалистичная игра о свободной езде по бесконечному открытому городу с 2.5D-небоскрёбами, живым трафиком, физикой дрифта и динамической сменой погоды и суток.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
